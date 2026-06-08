@@ -1,0 +1,88 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+parts/
+var/
+sdist/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+lib/
+lib64/
+.installed.cfg
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.env
+.env.*
+!.env.example
+
+# Testing
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+*.py,cover
+nosetests.xml
+test-results/
+
+# Type checking
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyright/
+
+# Linting
+.ruff_cache/
+
+# Distribution / packaging
+*.tar.gz
+*.whl
+RECORD
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# AWS
+.aws/
+credentials
+
+# Docker
+docker-compose.override.yml
+
+# trustblast output — never commit these, they contain real account data
+*.trustblast-history.db
+trustblast-scans/
+scan-*.json
+findings-*.json
+*-findings.json
+*-snapshot.json
+*-audit.json
+trustblast-report.html
+trustblast-*.html
+
+# Reports
+blast-radius-report-*.json

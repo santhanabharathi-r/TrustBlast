@@ -1,0 +1,47 @@
+{
+  "nodes": [
+    {
+      "node_id": "arn:aws:iam::123456789012:role/DevOpsRole",
+      "node_type": "role",
+      "name": "DevOpsRole",
+      "arn": "arn:aws:iam::123456789012:role/DevOpsRole",
+      "account_id": "123456789012",
+      "effective_permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "conditions": {},
+          "source": "arn:aws:iam::aws:policy/AdministratorAccess"
+        }
+      ],
+      "attached_policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"],
+      "tags": {},
+      "is_admin": true
+    },
+    {
+      "node_id": "ADMIN_TERMINAL",
+      "node_type": "admin_terminal",
+      "name": "admin_terminal",
+      "arn": "ADMIN_TERMINAL",
+      "account_id": "",
+      "effective_permissions": [],
+      "attached_policy_arns": [],
+      "tags": {},
+      "is_admin": true
+    }
+  ],
+  "edges": [
+    {
+      "edge_id": "arn:aws:iam::123456789012:role/DevOpsRole->ADMIN_TERMINAL:has_policy",
+      "source_node_id": "arn:aws:iam::123456789012:role/DevOpsRole",
+      "target_node_id": "ADMIN_TERMINAL",
+      "edge_type": "has_policy",
+      "required_actions": ["*"],
+      "confidence": 0.95,
+      "confidence_level": "HIGH",
+      "scp_unresolved": false,
+      "conditions": [],
+      "policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"]
+    }
+  ]
+}

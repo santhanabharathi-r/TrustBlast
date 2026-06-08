@@ -1,0 +1,2731 @@
+version: "1"
+
+patterns:
+
+  - id: passrole_lambda
+    name: PassRole to Lambda Execution Role
+    description: >
+      An identity with iam:PassRole and lambda:CreateFunction can deploy a Lambda
+      function assigned to a privileged execution role, then invoke it to execute
+      arbitrary code as that role.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: Gain permissions of the passed role (up to AdministratorAccess)
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://attack.mitre.org/techniques/T1078/004/
+    remediation: >
+      Restrict iam:PassRole to specific execution role ARNs. Apply resource-based
+      condition aws:ResourceAccount to prevent cross-account pass. Review all Lambda
+      execution roles for admin-equivalent permissions.
+    steps:
+      - step_id: 1
+        description: Pass a privileged role to a new Lambda function
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "lambda:CreateFunction"
+            resource_match: "*"
+      - step_id: 2
+        description: Invoke the Lambda function to execute as the privileged role
+        required_permissions:
+          - action: "lambda:InvokeFunction"
+            resource_match: "*"
+
+  - id: passrole_ec2
+    name: PassRole to EC2 Instance Profile
+    description: >
+      An identity with iam:PassRole and ec2:RunInstances can launch an EC2 instance
+      with an instance profile attached to a privileged role, then access credentials
+      from the IMDS.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.80
+    outcome: Gain credentials for the passed IAM role via IMDS
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Restrict iam:PassRole resource to specific instance profile role ARNs.
+      Require IMDSv2 on all instances. Audit instance profiles for excess permissions.
+    steps:
+      - step_id: 1
+        description: Launch EC2 instance with privileged instance profile
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "ec2:RunInstances"
+            resource_match: "*"
+      - step_id: 2
+        description: Associate IAM role with instance profile
+        required_permissions:
+          - action: "iam:AddRoleToInstanceProfile"
+            resource_match: "*"
+
+  - id: passrole_ecs
+    name: PassRole to ECS Task Execution Role
+    description: >
+      An identity with iam:PassRole and ECS task management permissions can define
+      and run a task that assumes a privileged task execution role.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: Execute code as the privileged ECS task role
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Restrict iam:PassRole for ECS to specific task role ARNs.
+      Audit ECS task execution roles for admin-equivalent permissions.
+    steps:
+      - step_id: 1
+        description: Register a task definition with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "ecs:RegisterTaskDefinition"
+            resource_match: "*"
+      - step_id: 2
+        description: Run the task to execute as the privileged role
+        required_permissions:
+          - action: "ecs:RunTask"
+            resource_match: "*"
+
+  - id: passrole_cloudformation
+    name: PassRole to CloudFormation Stack
+    description: >
+      An identity with iam:PassRole and cloudformation:CreateStack can create a
+      CloudFormation stack that executes as a privileged role, provisioning arbitrary
+      resources including new IAM users or roles.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: Create arbitrary AWS resources as the passed role
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Restrict iam:PassRole for CloudFormation to specific service role ARNs.
+      Enable CloudFormation stack drift detection to catch unauthorized changes.
+    steps:
+      - step_id: 1
+        description: Create a CloudFormation stack with a privileged service role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "cloudformation:CreateStack"
+            resource_match: "*"
+
+  - id: passrole_codebuild
+    name: PassRole to CodeBuild Service Role
+    description: >
+      An identity with iam:PassRole and CodeBuild project management permissions can
+      create a build project assigned to a privileged service role and trigger a build
+      that exfiltrates credentials or modifies IAM.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: Execute arbitrary code as the privileged CodeBuild service role
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Restrict iam:PassRole for CodeBuild to specific service role ARNs.
+      Audit all CodeBuild service roles for admin-equivalent permissions.
+    steps:
+      - step_id: 1
+        description: Create a CodeBuild project with a privileged service role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "codebuild:CreateProject"
+            resource_match: "*"
+      - step_id: 2
+        description: Start the build to execute as the privileged service role
+        required_permissions:
+          - action: "codebuild:StartBuild"
+            resource_match: "*"
+
+  - id: passrole_glue
+    name: PassRole to Glue Job Role
+    description: >
+      An identity with iam:PassRole and Glue job management permissions can create a
+      Glue ETL job assigned to a privileged role and execute arbitrary Python/Scala code.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: Execute arbitrary code as the privileged Glue job role
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Restrict iam:PassRole for Glue to specific job role ARNs.
+      Audit all Glue job roles for excess permissions.
+    steps:
+      - step_id: 1
+        description: Create a Glue job with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "glue:CreateJob"
+            resource_match: "*"
+      - step_id: 2
+        description: Start the Glue job to execute as the privileged role
+        required_permissions:
+          - action: "glue:StartJobRun"
+            resource_match: "*"
+
+  - id: create_policy_version
+    name: Create and Set Default Policy Version
+    description: >
+      An identity with iam:CreatePolicyVersion and iam:SetDefaultPolicyVersion can
+      inject a new policy version with admin permissions and set it as the default,
+      effectively granting themselves or other principals unrestricted access.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: Inject arbitrary permissions into an existing managed policy
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove iam:CreatePolicyVersion and iam:SetDefaultPolicyVersion from all
+      non-administrator roles. Implement policy change approval workflows.
+      Enable AWS Config rule to detect unexpected policy version changes.
+    steps:
+      - step_id: 1
+        description: Create a new policy version with escalated permissions
+        required_permissions:
+          - action: "iam:CreatePolicyVersion"
+            resource_match: "*"
+      - step_id: 2
+        description: Set the new version as the default policy version
+        required_permissions:
+          - action: "iam:SetDefaultPolicyVersion"
+            resource_match: "*"
+
+  - id: attach_policy
+    name: Attach Managed Policy (Role or User)
+    description: >
+      An identity with iam:AttachRolePolicy or iam:AttachUserPolicy can attach
+      the AdministratorAccess managed policy to themselves or another principal,
+      granting unrestricted access.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: Gain AdministratorAccess by attaching AWS managed policy
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove iam:AttachRolePolicy and iam:AttachUserPolicy from non-administrator
+      principals. Implement Service Control Policies to deny attachment of
+      AdministratorAccess. Enable IAM Access Analyzer for policy review.
+    steps:
+      - step_id: 1
+        description: Attach AdministratorAccess policy to self or target principal
+        required_permissions:
+          - action: "iam:AttachRolePolicy"
+            resource_match: "*"
+
+  - id: create_access_key
+    name: Create Access Key for Another User
+    description: >
+      An identity with iam:CreateAccessKey can generate new long-term credentials
+      for another IAM user, including users with higher privileges, enabling
+      lateral movement to that user's permissions.
+    category: credential_access
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: Obtain long-term credentials for another IAM user
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://attack.mitre.org/techniques/T1552/005/
+    remediation: >
+      Remove iam:CreateAccessKey from non-administrator principals.
+      Restrict iam:CreateAccessKey using condition aws:ResourceAccount and
+      iam:TargetedLoggedInUser to prevent cross-user key creation.
+      Prefer IAM roles over IAM users for programmatic access.
+    steps:
+      - step_id: 1
+        description: Create access key for a privileged IAM user
+        required_permissions:
+          - action: "iam:CreateAccessKey"
+            resource_match: "*"
+
+  - id: update_assume_role_policy
+    name: Update Assume Role Policy (Self-Grant)
+    description: >
+      An identity with iam:UpdateAssumeRolePolicy can modify the trust policy of
+      a privileged role to allow themselves to assume it, bypassing the original
+      trust relationship constraints.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: Gain ability to assume any role whose trust policy can be modified
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove iam:UpdateAssumeRolePolicy from non-administrator principals.
+      Implement SCP to prevent modification of critical role trust policies.
+      Monitor CloudTrail for UpdateAssumeRolePolicy API calls.
+    steps:
+      - step_id: 1
+        description: Modify the trust policy of a privileged role to allow self-assumption
+        required_permissions:
+          - action: "iam:UpdateAssumeRolePolicy"
+            resource_match: "*"
+
+  - id: put_role_inline_policy
+    name: Put Inline Policy on Role
+    description: >
+      An identity with iam:PutRolePolicy can inject an arbitrary inline policy
+      into any IAM role, including granting AdministratorAccess to that role
+      or to themselves. No managed policy attachment required.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker injects an inline policy granting Action:* Resource:* into a target
+      role or their own role, achieving unrestricted account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutRolePolicy.html
+    remediation: >
+      1. Remove iam:PutRolePolicy from all non-administrator identities.
+      2. Apply SCP: Deny iam:PutRolePolicy for identities outside break-glass roles.
+      3. Enable CloudTrail alerting on iam:PutRolePolicy API calls.
+      4. Verify with: iam:SimulatePrincipalPolicy for iam:PutRolePolicy — confirm Deny.
+    steps:
+      - step_id: 1
+        description: Inject admin inline policy into self or target role
+        required_permissions:
+          - action: "iam:PutRolePolicy"
+            resource_match: "*"
+            conditions: {}
+
+  - id: put_user_inline_policy
+    name: Put Inline Policy on User
+    description: >
+      An identity with iam:PutUserPolicy can inject an arbitrary inline policy
+      into any IAM user, including themselves, granting any permissions including
+      AdministratorAccess.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker injects an inline policy granting Action:* Resource:* into their
+      own user or a target user, achieving unrestricted account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutUserPolicy.html
+    remediation: >
+      1. Remove iam:PutUserPolicy from all non-administrator identities.
+      2. Apply SCP: Deny iam:PutUserPolicy for identities outside break-glass roles.
+      3. Enable CloudTrail alerting on iam:PutUserPolicy API calls.
+      4. Verify with: iam:SimulatePrincipalPolicy for iam:PutUserPolicy — confirm Deny.
+    steps:
+      - step_id: 1
+        description: Inject admin inline policy into self or target user
+        required_permissions:
+          - action: "iam:PutUserPolicy"
+            resource_match: "*"
+            conditions: {}
+
+  - id: attach_user_policy
+    name: Attach Managed Policy to User
+    description: >
+      An identity with iam:AttachUserPolicy can attach the AdministratorAccess
+      managed policy directly to an IAM user, including themselves, granting
+      unrestricted access.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker attaches AdministratorAccess to their own user or a target user,
+      achieving full account access without creating new resources.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      1. Remove iam:AttachUserPolicy from all non-administrator identities.
+      2. Apply SCP: Deny attachment of AdministratorAccess policy ARN.
+      3. Enable CloudTrail alerting on iam:AttachUserPolicy calls.
+      4. Verify with: iam:SimulatePrincipalPolicy for iam:AttachUserPolicy — confirm Deny.
+    steps:
+      - step_id: 1
+        description: Attach AdministratorAccess policy to self or target user
+        required_permissions:
+          - action: "iam:AttachUserPolicy"
+            resource_match: "*"
+            conditions: {}
+
+  # ---------------------------------------------------------------------------
+  # Group A: Direct IAM manipulation
+  # ---------------------------------------------------------------------------
+
+  - id: create_login_profile
+    name: Create Console Login Profile
+    description: >
+      An identity with iam:CreateLoginProfile can create a console password for
+      any IAM user that lacks one, including admin users, enabling console access
+      under that identity.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker creates a console password for any IAM user that lacks one,
+      including admin users, enabling console access under that identity.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateLoginProfile.html
+    remediation: >
+      Remove iam:CreateLoginProfile from non-admin identities. Enforce a password
+      policy requiring a mandatory reset on first login. Monitor CloudTrail for
+      CreateLoginProfile events on privileged users.
+    steps:
+      - step_id: 1
+        description: Create a console login profile for an admin IAM user
+        required_permissions:
+          - action: "iam:CreateLoginProfile"
+            resource_match: "*"
+
+  - id: update_login_profile
+    name: Update Console Login Profile (Password Reset)
+    description: >
+      An identity with iam:UpdateLoginProfile can reset the console password of
+      any IAM user including admins, gaining console access under that identity.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker resets the console password of any IAM user including admins,
+      gaining console access under that identity.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateLoginProfile.html
+    remediation: >
+      Remove iam:UpdateLoginProfile from non-admin identities. Monitor CloudTrail
+      for unexpected password resets. Enforce MFA for all console users.
+    steps:
+      - step_id: 1
+        description: Reset the console password of a privileged IAM user
+        required_permissions:
+          - action: "iam:UpdateLoginProfile"
+            resource_match: "*"
+
+  - id: add_user_to_group
+    name: Add User to Admin Group
+    description: >
+      An identity with iam:AddUserToGroup can add themselves or any user to an
+      admin group, inheriting that group's policies including AdministratorAccess.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker adds themselves or any user to an admin group, inheriting that
+      group's policies including AdministratorAccess.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_AddUserToGroup.html
+    remediation: >
+      Remove iam:AddUserToGroup from non-admin identities. Audit IAM group
+      memberships regularly. Alert on unexpected group membership changes.
+    steps:
+      - step_id: 1
+        description: Add self or target user to an admin IAM group
+        required_permissions:
+          - action: "iam:AddUserToGroup"
+            resource_match: "*"
+
+  - id: attach_group_policy
+    name: Attach Managed Policy to Group
+    description: >
+      An identity with iam:AttachGroupPolicy can attach AdministratorAccess to
+      any IAM group, elevating all members of that group.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker attaches AdministratorAccess to any IAM group, elevating all
+      members of that group to full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_AttachGroupPolicy.html
+    remediation: >
+      Remove iam:AttachGroupPolicy from non-admin identities. Apply SCP denying
+      attachment of AdministratorAccess. Enable CloudTrail alerting on
+      AttachGroupPolicy events.
+    steps:
+      - step_id: 1
+        description: Attach AdministratorAccess policy to an IAM group
+        required_permissions:
+          - action: "iam:AttachGroupPolicy"
+            resource_match: "*"
+
+  - id: put_group_policy
+    name: Put Inline Policy on Group
+    description: >
+      An identity with iam:PutGroupPolicy can inject an arbitrary inline policy
+      into any IAM group, elevating all members of that group.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker injects an inline admin policy granting Action:* Resource:* into
+      any IAM group, achieving unrestricted access for all group members.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutGroupPolicy.html
+    remediation: >
+      Remove iam:PutGroupPolicy from non-admin identities. Apply SCP denying
+      iam:PutGroupPolicy for non-break-glass identities. Enable CloudTrail
+      alerting on PutGroupPolicy events.
+    steps:
+      - step_id: 1
+        description: Inject admin inline policy into an IAM group
+        required_permissions:
+          - action: "iam:PutGroupPolicy"
+            resource_match: "*"
+
+  - id: update_access_key
+    name: Reactivate Disabled Access Key
+    description: >
+      An identity with iam:UpdateAccessKey can reactivate a previously disabled
+      access key (e.g. a compromised key that was deactivated), restoring
+      credential access without creating new artifacts.
+    category: credential_access
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker reactivates a disabled access key for a privileged IAM user,
+      restoring long-term credential access without generating a CreateAccessKey
+      CloudTrail event.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateAccessKey.html
+    remediation: >
+      Delete disabled access keys rather than leaving them inactive. Remove
+      iam:UpdateAccessKey from non-admin identities. Monitor CloudTrail for
+      UpdateAccessKey events that set Status to Active.
+    steps:
+      - step_id: 1
+        description: Reactivate a disabled access key for a privileged IAM user
+        required_permissions:
+          - action: "iam:UpdateAccessKey"
+            resource_match: "*"
+
+  - id: create_user_and_attach_policy
+    name: Create User and Attach Admin Policy
+    description: >
+      An identity with iam:CreateUser and iam:AttachUserPolicy can create a new
+      IAM user and attach AdministratorAccess, establishing a persistent backdoor
+      account that survives credential rotation of the original identity.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker creates a new IAM user and attaches AdministratorAccess, establishing
+      a persistent backdoor account with full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove iam:CreateUser from non-admin identities. Alert on new IAM user
+      creation via CloudTrail. Enforce SCP denying AdministratorAccess attachment.
+    steps:
+      - step_id: 1
+        description: Create a new IAM user
+        required_permissions:
+          - action: "iam:CreateUser"
+            resource_match: "*"
+      - step_id: 2
+        description: Attach AdministratorAccess to the new user
+        required_permissions:
+          - action: "iam:AttachUserPolicy"
+            resource_match: "*"
+
+  - id: create_role_and_attach_policy
+    name: Create Role and Attach Admin Policy
+    description: >
+      An identity with iam:CreateRole and iam:AttachRolePolicy can create a new
+      IAM role with AdministratorAccess and a trust policy they control, establishing
+      a persistent escalation path.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker creates a new IAM role with AdministratorAccess and a trust policy
+      they control, establishing a persistent escalation path that survives
+      password resets and access key rotation.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove iam:CreateRole from non-admin identities or restrict resource scope.
+      Alert on new IAM role creation. Enforce SCP denying AdministratorAccess
+      attachment to newly created roles.
+    steps:
+      - step_id: 1
+        description: Create a new IAM role with an attacker-controlled trust policy
+        required_permissions:
+          - action: "iam:CreateRole"
+            resource_match: "*"
+      - step_id: 2
+        description: Attach AdministratorAccess to the new role
+        required_permissions:
+          - action: "iam:AttachRolePolicy"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group B: PassRole + additional compute services
+  # ---------------------------------------------------------------------------
+
+  - id: passrole_sagemaker
+    name: PassRole to SageMaker Training/Processing Job
+    description: >
+      An identity with iam:PassRole and sagemaker:CreateTrainingJob or
+      sagemaker:CreateProcessingJob can create a SageMaker job with an admin
+      execution role and retrieve admin credentials from the container metadata
+      endpoint.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker creates a SageMaker training or processing job with an admin
+      execution role and retrieves admin credentials from the container's metadata
+      endpoint, achieving full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html
+    remediation: >
+      Restrict iam:PassRole resource to specific non-admin SageMaker execution role
+      ARNs. Add iam:PassedToService condition for sagemaker.amazonaws.com. Audit
+      SageMaker execution roles for excess permissions.
+    steps:
+      - step_id: 1
+        description: Pass a privileged role to a SageMaker training or processing job
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "sagemaker:CreateTrainingJob"
+            resource_match: "*"
+
+  - id: passrole_stepfunctions
+    name: PassRole to Step Functions State Machine
+    description: >
+      An identity with iam:PassRole, states:CreateStateMachine, and
+      states:StartExecution can create a Step Functions state machine with an admin
+      role and start an execution that runs Lambda or ECS tasks with admin permissions.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker creates a Step Functions state machine with an admin role, then
+      starts an execution; the state machine runs Lambda or ECS tasks with admin
+      permissions achieving full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/step-functions/latest/dg/concept-create-iam-advanced.html
+    remediation: >
+      Restrict iam:PassRole to specific non-admin state machine role ARNs. Add
+      iam:PassedToService condition for states.amazonaws.com. Audit Step Functions
+      state machines for privileged execution roles.
+    steps:
+      - step_id: 1
+        description: Create a Step Functions state machine with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "states:CreateStateMachine"
+            resource_match: "*"
+      - step_id: 2
+        description: Start an execution of the state machine
+        required_permissions:
+          - action: "states:StartExecution"
+            resource_match: "*"
+
+  - id: passrole_eventbridge
+    name: PassRole to EventBridge Rule Target
+    description: >
+      An identity with iam:PassRole, events:PutRule, and events:PutTargets can
+      create an EventBridge rule with an admin role that triggers a Lambda or
+      ECS task, executing arbitrary code with admin permissions on the next
+      schedule tick.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.82
+    outcome: >
+      Attacker creates an EventBridge rule with an admin role that triggers a
+      Lambda or ECS task, executing arbitrary code with admin permissions on the
+      next schedule tick.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-identity-based.html
+    remediation: >
+      Restrict iam:PassRole for events.amazonaws.com to specific non-admin role
+      ARNs. Audit EventBridge rules and targets for privileged execution roles.
+      Alert on new EventBridge rule creation via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Create an EventBridge rule with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "events:PutRule"
+            resource_match: "*"
+      - step_id: 2
+        description: Add a target to the rule to execute code with the privileged role
+        required_permissions:
+          - action: "events:PutTargets"
+            resource_match: "*"
+
+  - id: passrole_batch
+    name: PassRole to AWS Batch Job
+    description: >
+      An identity with iam:PassRole, batch:RegisterJobDefinition, and
+      batch:SubmitJob can register a Batch job definition with an admin execution
+      role and submit a job that retrieves admin credentials from the container
+      metadata endpoint.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker registers a Batch job definition with an admin execution role and
+      submits a job; the job container runs with admin permissions and can
+      exfiltrate credentials via the container metadata endpoint.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/batch/latest/userguide/IAM_policies.html
+    remediation: >
+      Restrict iam:PassRole for batch.amazonaws.com to specific non-admin role
+      ARNs. Audit Batch job definitions for privileged execution roles. Alert on
+      new job definition registration via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Register a Batch job definition with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "batch:RegisterJobDefinition"
+            resource_match: "*"
+      - step_id: 2
+        description: Submit a Batch job to execute with the privileged role
+        required_permissions:
+          - action: "batch:SubmitJob"
+            resource_match: "*"
+
+  - id: passrole_glue_dev_endpoint
+    name: PassRole to Glue Dev Endpoint (Interactive SSH)
+    description: >
+      An identity with iam:PassRole and glue:CreateDevEndpoint can create a Glue
+      development endpoint (interactive Spark/Python environment) with an admin
+      role. The endpoint provides SSH access and the running environment has admin
+      credentials available via boto3. Unlike Glue jobs, dev endpoints provide
+      interactive access.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker creates a Glue dev endpoint with an admin role. The endpoint
+      provides SSH access with boto3 sessions running under the admin role,
+      enabling full account access from the interactive environment.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/glue/latest/dg/dev-endpoint.html
+    remediation: >
+      Disable Glue dev endpoints via SCP if not required in the environment.
+      Restrict iam:PassRole for glue.amazonaws.com to specific non-admin role
+      ARNs. Audit active dev endpoints.
+    steps:
+      - step_id: 1
+        description: Create a Glue dev endpoint with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "glue:CreateDevEndpoint"
+            resource_match: "*"
+
+  - id: passrole_datapipeline
+    name: PassRole to AWS Data Pipeline
+    description: >
+      An identity with iam:PassRole, datapipeline:CreatePipeline,
+      datapipeline:PutPipelineDefinition, and datapipeline:ActivatePipeline can
+      create and activate a Data Pipeline with an admin role whose pipeline
+      activities execute shell commands with admin permissions on EC2 instances.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker creates a Data Pipeline with an admin role and activates it;
+      pipeline ShellCommandActivity tasks execute with admin permissions on
+      EC2 instances launched by the pipeline.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/datapipeline/latest/DeveloperGuide/dp-iam-roles.html
+    remediation: >
+      Restrict or deny datapipeline:* for non-pipeline identities. Restrict
+      iam:PassRole for datapipeline.amazonaws.com to specific non-admin role ARNs.
+      Alert on Data Pipeline creation and activation via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Create a Data Pipeline with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "datapipeline:CreatePipeline"
+            resource_match: "*"
+      - step_id: 2
+        description: Define and activate the pipeline to execute shell commands
+        required_permissions:
+          - action: "datapipeline:PutPipelineDefinition"
+            resource_match: "*"
+          - action: "datapipeline:ActivatePipeline"
+            resource_match: "*"
+
+  - id: passrole_apprunner
+    name: PassRole to App Runner Service
+    description: >
+      An identity with iam:PassRole and apprunner:CreateService can create an
+      App Runner service with an admin IAM role; the service container runs with
+      admin permissions and can be triggered via HTTPS.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker creates an App Runner service with an admin IAM role. The service
+      container runs with admin permissions and can be triggered via HTTPS to
+      execute arbitrary code with full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/apprunner/latest/dg/security-iam-service-with-iam.html
+    remediation: >
+      Restrict iam:PassRole for tasks.apprunner.amazonaws.com to specific non-admin
+      role ARNs. Audit App Runner services for privileged instance roles. Alert on
+      new App Runner service creation.
+    steps:
+      - step_id: 1
+        description: Create an App Runner service with a privileged IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "apprunner:CreateService"
+            resource_match: "*"
+
+  - id: passrole_bedrock_agent
+    name: PassRole to Bedrock Agent
+    description: >
+      An identity with iam:PassRole and bedrock:CreateAgent can create a Bedrock
+      agent with an admin execution role. The agent can execute Lambda tools and
+      action groups with admin permissions, triggered via the Bedrock API. This
+      is an emerging (2023+) escalation surface as organizations adopt generative AI.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker creates a Bedrock agent with an admin execution role. The agent
+      executes Lambda tools and action groups with admin permissions when invoked
+      via the Bedrock API, achieving full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/bedrock/latest/userguide/agents-permissions.html
+    remediation: >
+      Restrict iam:PassRole for bedrock.amazonaws.com to specific non-admin role
+      ARNs. Audit Bedrock agents for privileged execution roles. Alert on new
+      Bedrock agent creation.
+    steps:
+      - step_id: 1
+        description: Create a Bedrock agent with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "bedrock:CreateAgent"
+            resource_match: "*"
+
+  - id: passrole_transfer
+    name: PassRole to AWS Transfer Family Server
+    description: >
+      An identity with iam:PassRole and transfer:CreateServer can create an
+      AWS Transfer Family server with an admin logging or access role; depending
+      on configuration the role credentials may be accessible to the server process.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates an AWS Transfer Family server with an admin logging or
+      access role. Depending on configuration, the server process has access to
+      role credentials enabling lateral movement to admin access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/transfer/latest/userguide/requirements-roles.html
+    remediation: >
+      Restrict iam:PassRole for transfer.amazonaws.com to specific non-admin role
+      ARNs. Audit Transfer Family servers for privileged logging and access roles.
+    steps:
+      - step_id: 1
+        description: Create a Transfer Family server with a privileged IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "transfer:CreateServer"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group C: Cross-service lateral movement
+  # ---------------------------------------------------------------------------
+
+  - id: lambda_update_function_code
+    name: Update Lambda Function Code (Existing Admin Role)
+    description: >
+      An identity with lambda:UpdateFunctionCode can modify the code of an existing
+      Lambda function that already has an admin execution role. The next invocation
+      executes the attacker's code with admin permissions. No new role needed —
+      exploits existing trusted function.
+    category: cross_service
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker modifies the code of an existing Lambda function that has an admin
+      execution role. The next invocation (scheduled, event-triggered, or manual)
+      executes the attacker's code with admin permissions, achieving full account
+      access without creating any new IAM resources.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/lambda/latest/dg/access-control-identity-based.html
+    remediation: >
+      Restrict lambda:UpdateFunctionCode to specific function ARNs. Enable Lambda
+      code signing to prevent unsigned deployments. Remove admin execution roles
+      from Lambda functions that do not require them. Enable CloudTrail alerting
+      on UpdateFunctionCode events.
+    steps:
+      - step_id: 1
+        description: Replace code in an existing Lambda function that has an admin role
+        required_permissions:
+          - action: "lambda:UpdateFunctionCode"
+            resource_match: "*"
+
+  - id: ssm_send_command
+    name: SSM SendCommand to EC2 Instance with Admin Profile
+    description: >
+      An identity with ssm:SendCommand can execute arbitrary commands on any
+      EC2 instance managed by SSM. If any instance has an admin IAM instance
+      profile, the attacker can call the instance metadata endpoint from within
+      the shell session and retrieve admin credentials.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker executes arbitrary commands on an EC2 instance that has an admin
+      IAM instance profile, then calls the instance metadata endpoint (IMDS) to
+      retrieve admin credentials and achieves full account access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-ssm-docs.html
+    remediation: >
+      Restrict ssm:SendCommand resource to specific instance IDs or tags using
+      ssm:ResourceTag conditions. Remove admin IAM profiles from EC2 instances
+      that do not require them. Enable IMDSv2 on all instances. Alert on
+      SendCommand events via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Execute commands on an EC2 instance with an admin IAM instance profile
+        required_permissions:
+          - action: "ssm:SendCommand"
+            resource_match: "*"
+
+  - id: ec2_modify_instance_attribute
+    name: Modify EC2 Instance Attribute to Replace IAM Profile
+    description: >
+      An identity with ec2:ModifyInstanceAttribute and iam:PassRole can replace
+      the IAM instance profile of a running EC2 instance with an admin profile,
+      then exploit any existing shell access or wait for the instance to make AWS
+      API calls with the new admin permissions.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.72
+    outcome: >
+      Attacker replaces the IAM instance profile of a running EC2 instance with
+      an admin profile. Any existing shell access (SSH, SSM) or automated processes
+      on the instance then operate with admin credentials.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html
+    remediation: >
+      Restrict ec2:ModifyInstanceAttribute using SCPs to deny instance profile
+      modifications outside of approved automation. Require iam:PassRole conditions
+      limiting the profiles that can be attached. Alert on instance attribute
+      modification events.
+    steps:
+      - step_id: 1
+        description: Replace the IAM instance profile of a running EC2 instance with an admin profile
+        required_permissions:
+          - action: "ec2:ModifyInstanceAttribute"
+            resource_match: "*"
+          - action: "iam:PassRole"
+            resource_match: "*"
+
+  - id: ec2_replace_iam_instance_profile
+    name: Associate Admin IAM Instance Profile with EC2 Instance
+    description: >
+      An identity with ec2:AssociateIamInstanceProfile and iam:PassRole can attach
+      a new admin instance profile to an EC2 instance that has none (or replace an
+      existing non-admin profile), then retrieve credentials via the metadata
+      endpoint.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.72
+    outcome: >
+      Attacker attaches a new admin instance profile to an EC2 instance that has
+      none or replaces an existing non-admin profile. Credentials are then
+      retrievable via the instance metadata endpoint (IMDS).
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateIamInstanceProfile.html
+    remediation: >
+      Restrict ec2:AssociateIamInstanceProfile using SCPs. Audit instance profile
+      attachments via AWS Config. Require iam:PassRole conditions to prevent
+      passing admin profiles to EC2 instances.
+    steps:
+      - step_id: 1
+        description: Associate an admin IAM instance profile with an EC2 instance
+        required_permissions:
+          - action: "ec2:AssociateIamInstanceProfile"
+            resource_match: "*"
+          - action: "iam:PassRole"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group D: Federation backdoors
+  # ---------------------------------------------------------------------------
+
+  - id: create_saml_provider
+    name: Create SAML Identity Provider (Federation Backdoor)
+    description: >
+      An identity with iam:CreateSAMLProvider can create a SAML IdP in the account
+      using a certificate they control, then configure a role to trust that IdP.
+      Combined with iam:CreateRole or iam:UpdateAssumeRolePolicy, this establishes
+      a persistent authentication backdoor that survives password resets and access
+      key rotation.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker creates a SAML IdP using a certificate they control and configures
+      a role trust policy to allow that IdP. The attacker can then federate into
+      the account as any user, including admin roles, establishing a persistent
+      backdoor that survives credential rotation.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_saml.html
+    remediation: >
+      Remove iam:CreateSAMLProvider from non-admin identities. Audit SAML providers
+      and restrict trust policies to known IdP ARNs. Monitor CloudTrail for
+      CreateSAMLProvider events. Apply SCP denying SAML provider creation outside
+      of approved automation accounts.
+    steps:
+      - step_id: 1
+        description: Create a SAML IdP using an attacker-controlled certificate
+        required_permissions:
+          - action: "iam:CreateSAMLProvider"
+            resource_match: "*"
+
+  - id: update_saml_provider
+    name: Update SAML Identity Provider (Certificate Hijack)
+    description: >
+      An identity with iam:UpdateSAMLProvider can replace the SAML metadata of an
+      existing IdP with a certificate they control. Any role trusting that IdP can
+      now be assumed by the attacker via SAML federation.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker replaces the SAML metadata of an existing trusted IdP with a
+      certificate they control. Any role that trusts that IdP can now be assumed
+      by the attacker via SAML federation, achieving full account access under
+      any federated identity.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_UpdateSAMLProvider.html
+    remediation: >
+      Remove iam:UpdateSAMLProvider from non-admin identities. Monitor CloudTrail
+      for UpdateSAMLProvider events. Enforce MFA for sensitive role assumptions.
+      Implement alerting when SAML provider metadata is modified.
+    steps:
+      - step_id: 1
+        description: Replace SAML provider metadata with an attacker-controlled certificate
+        required_permissions:
+          - action: "iam:UpdateSAMLProvider"
+            resource_match: "*"
+
+  - id: create_oidc_provider
+    name: Create OIDC Identity Provider (Federation Backdoor)
+    description: >
+      An identity with iam:CreateOpenIDConnectProvider can create an OIDC provider
+      pointing to an IdP they control (e.g. a self-hosted Cognito or attacker-controlled
+      issuer). Combined with iam:CreateRole or iam:UpdateAssumeRolePolicy, roles can
+      be configured to trust JWT tokens the attacker issues.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker creates an OIDC provider pointing to an attacker-controlled issuer.
+      Combined with role trust policy modification, the attacker can federate into
+      the account by issuing JWT tokens from their controlled IdP, establishing a
+      persistent authentication backdoor.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html
+    remediation: >
+      Remove iam:CreateOpenIDConnectProvider from non-admin identities. Restrict
+      OIDC trust policies to known provider URLs. Monitor CloudTrail for
+      CreateOpenIDConnectProvider events. Apply SCP denying OIDC provider creation
+      outside of approved automation.
+    steps:
+      - step_id: 1
+        description: Create an OIDC identity provider pointing to an attacker-controlled issuer
+        required_permissions:
+          - action: "iam:CreateOpenIDConnectProvider"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group E: PassRole + Additional Compute/Analytics Services
+  # ---------------------------------------------------------------------------
+
+  - id: passrole_eks
+    name: PassRole to EKS Node Group
+    description: >
+      An identity with iam:PassRole and eks:CreateNodegroup or eks:CreateFargateProfile
+      can create an EKS node group assigned to an admin IAM role. Nodes in the group
+      run with admin credentials available via the EC2 metadata endpoint. Any workload
+      scheduled to those nodes can retrieve admin credentials.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker creates an EKS node group with an admin IAM role. Nodes in the group
+      run with admin credentials available via the EC2 metadata endpoint. Any workload
+      scheduled to those nodes can retrieve admin credentials.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/eks/latest/userguide/create-managed-node-group.html
+    remediation: >
+      Restrict iam:PassRole for eks.amazonaws.com to specific non-admin node group
+      role ARNs. Use IRSA (IAM Roles for Service Accounts) instead of node-level IAM
+      roles. Enable the node restriction admission controller.
+    steps:
+      - step_id: 1
+        description: Create an EKS node group with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "eks:CreateNodegroup"
+            resource_match: "*"
+
+  - id: passrole_emr
+    name: PassRole to EMR Cluster
+    description: >
+      An identity with iam:PassRole and elasticmapreduce:RunJobFlow can launch an
+      EMR cluster with admin job flow and service roles. The master node runs
+      Hadoop/Spark with admin credentials available via instance metadata. Bootstrap
+      actions or job steps execute as admin.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker launches an EMR cluster with admin job flow and service roles. The
+      master node runs Hadoop/Spark with admin credentials available via instance
+      metadata. Bootstrap actions or job steps execute as admin.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-iam-roles.html
+    remediation: >
+      Restrict iam:PassRole for elasticmapreduce.amazonaws.com to specific non-admin
+      role ARNs. Use EMR security configurations. Restrict cluster creation to specific
+      subnets via SCP conditions.
+    steps:
+      - step_id: 1
+        description: Launch an EMR cluster with admin job flow and service roles
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "elasticmapreduce:RunJobFlow"
+            resource_match: "*"
+
+  - id: passrole_firehose
+    name: PassRole to Kinesis Firehose Delivery Stream
+    description: >
+      An identity with iam:PassRole and firehose:CreateDeliveryStream can create a
+      Kinesis Firehose delivery stream with an admin IAM role. The stream can write
+      to S3, Redshift, Elasticsearch, or invoke Lambda with admin permissions.
+      Data processing Lambda functions run under the passed role.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker creates a Kinesis Firehose delivery stream with an admin IAM role.
+      The stream can write to S3, Redshift, Elasticsearch, or invoke Lambda with
+      admin permissions. Data processing Lambda functions run under the passed role.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html
+    remediation: >
+      Restrict iam:PassRole for firehose.amazonaws.com to specific non-admin role
+      ARNs. Scope delivery stream destinations to approved S3 buckets and endpoints.
+    steps:
+      - step_id: 1
+        description: Create a Firehose delivery stream with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "firehose:CreateDeliveryStream"
+            resource_match: "*"
+
+  - id: passrole_elasticbeanstalk
+    name: PassRole to Elastic Beanstalk Environment
+    description: >
+      An identity with iam:PassRole and elasticbeanstalk:CreateEnvironment can deploy
+      an Elastic Beanstalk environment with an admin EC2 instance profile. The
+      application server runs with admin credentials available via instance metadata.
+      Application code executes as admin.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker deploys an Elastic Beanstalk environment with an admin EC2 instance
+      profile. The application server runs with admin credentials available via
+      instance metadata. Application code executes as admin.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/iam-instanceprofile.html
+    remediation: >
+      Restrict iam:PassRole for elasticbeanstalk.amazonaws.com to specific non-admin
+      instance profile role ARNs. Enforce instance profile restrictions via SCP.
+      Audit Elastic Beanstalk environments for privileged instance profiles.
+    steps:
+      - step_id: 1
+        description: Create an Elastic Beanstalk environment with an admin instance profile
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "elasticbeanstalk:CreateEnvironment"
+            resource_match: "*"
+
+  - id: passrole_quicksight
+    name: PassRole to QuickSight Data Source
+    description: >
+      An identity with iam:PassRole and quicksight:CreateDataSource can create a
+      QuickSight data source with an admin IAM role, enabling cross-account data
+      access and potentially exfiltrating data from connected databases (RDS,
+      Redshift, S3) using admin credentials.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates a QuickSight data source with an admin IAM role, enabling
+      cross-account data access and potentially exfiltrating data from connected
+      databases (RDS, Redshift, S3) using admin credentials.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/quicksight/latest/user/security_iam_service-with-iam.html
+    remediation: >
+      Restrict iam:PassRole for quicksight.amazonaws.com to specific non-admin role
+      ARNs. Audit QuickSight data sources and their associated IAM roles.
+    steps:
+      - step_id: 1
+        description: Create a QuickSight data source with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "quicksight:CreateDataSource"
+            resource_match: "*"
+
+  - id: passrole_redshift
+    name: PassRole to Redshift Cluster
+    description: >
+      An identity with iam:PassRole and redshift:CreateCluster can create a Redshift
+      cluster with an admin IAM role. The cluster can use COPY/UNLOAD commands to
+      read from and write to S3 using admin credentials, enabling large-scale data
+      exfiltration.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker creates a Redshift cluster with an admin IAM role. The cluster can
+      use COPY/UNLOAD commands to read from and write to S3 using admin credentials,
+      enabling large-scale data exfiltration.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role.html
+    remediation: >
+      Restrict iam:PassRole for redshift.amazonaws.com to specific non-admin role
+      ARNs. Restrict Redshift COPY/UNLOAD commands to specific S3 paths via IAM
+      resource conditions.
+    steps:
+      - step_id: 1
+        description: Create a Redshift cluster with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "redshift:CreateCluster"
+            resource_match: "*"
+
+  - id: passrole_opensearch
+    name: PassRole to OpenSearch Domain
+    description: >
+      An identity with iam:PassRole and es:CreateDomain can create an
+      OpenSearch/Elasticsearch domain with an admin master role. Lambda functions
+      triggered by index events run under the passed role, enabling arbitrary code
+      execution with admin permissions.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker creates an OpenSearch/Elasticsearch domain with an admin master role.
+      Lambda functions triggered by index events run under the passed role, enabling
+      arbitrary code execution with admin permissions.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/opensearch-service/latest/developerguide/ac.html
+    remediation: >
+      Restrict iam:PassRole for es.amazonaws.com to specific non-admin role ARNs.
+      Use fine-grained access control instead of master user IAM roles for
+      OpenSearch domains.
+    steps:
+      - step_id: 1
+        description: Create an OpenSearch domain with an admin master IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "es:CreateDomain"
+            resource_match: "*"
+
+  - id: passrole_mediaconvert
+    name: PassRole to MediaConvert Job
+    description: >
+      An identity with iam:PassRole and mediaconvert:CreateJob can create a
+      MediaConvert transcoding job with an admin IAM role. The job can read from
+      and write to S3 locations using admin credentials, enabling data exfiltration
+      from any S3 bucket.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates a MediaConvert job with an admin IAM role. The job can read
+      from and write to S3 locations using admin credentials, enabling data
+      exfiltration from any S3 bucket the admin role can access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/mediaconvert/latest/ug/iam-role.html
+    remediation: >
+      Restrict iam:PassRole for mediaconvert.amazonaws.com to specific non-admin role
+      ARNs. Scope MediaConvert job roles to specific S3 paths using resource
+      conditions.
+    steps:
+      - step_id: 1
+        description: Create a MediaConvert job with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "mediaconvert:CreateJob"
+            resource_match: "*"
+
+  - id: passrole_iot
+    name: PassRole to IoT Topic Rule
+    description: >
+      An identity with iam:PassRole and iot:CreateTopicRule can create an IoT topic
+      rule with an admin IAM role. The rule can trigger Lambda, invoke APIs, write to
+      DynamoDB, or push to SQS/SNS using admin credentials whenever an MQTT message
+      matches the rule pattern.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.70
+    outcome: >
+      Attacker creates an IoT topic rule with an admin IAM role. The rule can trigger
+      Lambda, invoke APIs, write to DynamoDB, or push to SQS/SNS using admin
+      credentials whenever an MQTT message matches the rule pattern.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/iot/latest/developerguide/iot-create-rule.html
+    remediation: >
+      Restrict iam:PassRole for iot.amazonaws.com to specific non-admin role ARNs.
+      Scope IoT rule actions to specific resources and services.
+    steps:
+      - step_id: 1
+        description: Create an IoT topic rule with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "iot:CreateTopicRule"
+            resource_match: "*"
+
+  - id: passrole_comprehend
+    name: PassRole to Comprehend Async Job
+    description: >
+      An identity with iam:PassRole and comprehend:StartEntitiesDetectionJob can
+      start a Comprehend asynchronous job with an admin data access role. The job
+      reads from and writes to S3 using admin credentials, enabling data exfiltration
+      from any S3 bucket the admin role can access.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker starts a Comprehend asynchronous job with an admin data access role.
+      The job reads from and writes to S3 using admin credentials, enabling data
+      exfiltration from any S3 bucket the admin role can access.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/comprehend/latest/dg/access-control-overview.html
+    remediation: >
+      Restrict iam:PassRole for comprehend.amazonaws.com to specific non-admin role
+      ARNs. Scope Comprehend job roles to specific S3 prefixes using resource
+      conditions.
+    steps:
+      - step_id: 1
+        description: Start a Comprehend async job with an admin data access role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "comprehend:StartEntitiesDetectionJob"
+            resource_match: "*"
+
+  - id: passrole_rekognition
+    name: PassRole to Rekognition Stream Processor
+    description: >
+      An identity with iam:PassRole and rekognition:CreateStreamProcessor can create
+      a Rekognition stream processor with an admin IAM role. The processor can read
+      from Kinesis Video Streams and write results using admin credentials.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.70
+    outcome: >
+      Attacker creates a Rekognition stream processor with an admin IAM role. The
+      processor can read from Kinesis Video Streams and write results using admin
+      credentials.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/rekognition/latest/dg/streaming-video-kinesis-output-reference-iam.html
+    remediation: >
+      Restrict iam:PassRole for rekognition.amazonaws.com to specific non-admin role
+      ARNs. Audit Rekognition stream processors and their associated IAM roles.
+    steps:
+      - step_id: 1
+        description: Create a Rekognition stream processor with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "rekognition:CreateStreamProcessor"
+            resource_match: "*"
+
+  - id: passrole_lex
+    name: PassRole to Lex Bot
+    description: >
+      An identity with iam:PassRole and lex:CreateBot can create a Lex bot with an
+      admin IAM role. Lambda fulfillment functions invoked by the bot run under the
+      passed role with admin permissions.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.70
+    outcome: >
+      Attacker creates a Lex bot with an admin IAM role. Lambda fulfillment functions
+      invoked by the bot run under the passed role with admin permissions.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/lexv2/latest/dg/security-iam.html
+    remediation: >
+      Restrict iam:PassRole for lex.amazonaws.com to specific non-admin role ARNs.
+      Use least-privilege Lambda execution roles for Lex fulfillment functions.
+    steps:
+      - step_id: 1
+        description: Create a Lex bot with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "lex:CreateBot"
+            resource_match: "*"
+
+  - id: passrole_appsync
+    name: PassRole to AppSync GraphQL API
+    description: >
+      An identity with iam:PassRole and appsync:CreateGraphqlApi can create an
+      AppSync GraphQL API with an admin IAM role for Lambda data sources.
+      Queries/mutations invoke Lambda functions with admin permissions, enabling
+      arbitrary data access and mutations.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker creates an AppSync GraphQL API with an admin IAM role for Lambda data
+      sources. Queries/mutations invoke Lambda functions with admin permissions,
+      enabling arbitrary data access and mutations.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/appsync/latest/devguide/security-iam.html
+    remediation: >
+      Restrict iam:PassRole for appsync.amazonaws.com to specific non-admin role
+      ARNs. Use per-resolver IAM roles instead of an API-level admin role.
+    steps:
+      - step_id: 1
+        description: Create an AppSync GraphQL API with an admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "appsync:CreateGraphqlApi"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group F: Direct Credential and Data Access Escalation
+  # ---------------------------------------------------------------------------
+
+  - id: sagemaker_presigned_notebook_url
+    name: SageMaker Presigned Notebook Instance URL
+    description: >
+      An identity with sagemaker:CreatePresignedNotebookInstanceUrl can generate a
+      presigned URL for a running SageMaker notebook instance. The notebook runs with
+      the notebook instance's IAM execution role. If that role has admin permissions,
+      the attacker has a browser-based terminal with full admin access. No credential
+      handling required.
+    category: credential_access
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker generates a presigned URL for a running SageMaker notebook instance.
+      The notebook runs with the notebook instance's IAM execution role. If that role
+      has admin permissions, the attacker has a browser-based terminal with full admin
+      access. No credential handling required.
+    references:
+      - https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreatePresignedNotebookInstanceUrl.html
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+    remediation: >
+      Remove sagemaker:CreatePresignedNotebookInstanceUrl from non-notebook-owner
+      identities. Terminate unused notebook instances. Use least-privilege notebook
+      execution roles. Enable CloudTrail alerting on presigned URL generation.
+    steps:
+      - step_id: 1
+        description: Generate a presigned URL for a running SageMaker notebook with admin role
+        required_permissions:
+          - action: "sagemaker:CreatePresignedNotebookInstanceUrl"
+            resource_match: "*"
+
+  - id: sts_get_federation_token
+    name: STS GetFederationToken (Long-Lived Session)
+    description: >
+      An identity with sts:GetFederationToken can obtain temporary credentials valid
+      for up to 36 hours. While the caller cannot exceed their own permissions, they
+      can obtain persistent session tokens and embed them in malicious applications or
+      share them with co-conspirators. Combined with broad existing permissions, this
+      extends the effective attack window.
+    category: credential_access
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker calls sts:GetFederationToken to obtain temporary credentials valid for
+      up to 36 hours. Combined with broad existing permissions, this extends the
+      effective attack window significantly beyond a normal session.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/STS/latest/APIReference/API_GetFederationToken.html
+    remediation: >
+      Restrict sts:GetFederationToken to specific IAM users that require it. Prefer
+      sts:AssumeRole for temporary access. Monitor CloudTrail for GetFederationToken
+      events.
+    steps:
+      - step_id: 1
+        description: Obtain long-lived federated credentials (up to 36 hours)
+        required_permissions:
+          - action: "sts:GetFederationToken"
+            resource_match: "*"
+
+  - id: cognito_identity_unauthenticated
+    name: Cognito Identity Pool Unauthenticated Access
+    description: >
+      If a Cognito identity pool has unauthenticated access enabled with an overly
+      permissive unauthenticated role, an identity with cognito-identity:GetId and
+      cognito-identity:GetCredentialsForIdentity can obtain temporary AWS credentials.
+      If the unauthenticated role has admin-equivalent permissions, full account
+      compromise is possible.
+    category: credential_access
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker uses Cognito unauthenticated access to obtain temporary AWS credentials.
+      If the unauthenticated role has admin-equivalent permissions (a misconfiguration),
+      full account compromise is possible.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/cognito/latest/developerguide/identity-pools.html
+    remediation: >
+      Disable unauthenticated access in Cognito identity pools unless required. Assign
+      minimal permissions to the unauthenticated role. Audit all Cognito identity pool
+      role assignments via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Obtain temporary credentials via Cognito unauthenticated access
+        required_permissions:
+          - action: "cognito-identity:GetId"
+            resource_match: "*"
+      - step_id: 2
+        description: Exchange Cognito identity for AWS credentials
+        required_permissions:
+          - action: "cognito-identity:GetCredentialsForIdentity"
+            resource_match: "*"
+
+  - id: lakeformation_grant_permissions
+    name: Lake Formation Grant Permissions
+    description: >
+      An identity with lakeformation:GrantPermissions can grant themselves or another
+      principal data lake permissions on S3 locations, databases, or tables registered
+      in AWS Lake Formation. This bypasses S3 bucket policies and IAM policies for
+      data governed by Lake Formation, enabling direct data access.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker grants themselves or another principal data lake permissions on S3
+      locations, databases, or tables in Lake Formation. This bypasses S3 bucket
+      policies and IAM policies, enabling direct data access for data governed by
+      Lake Formation.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/lake-formation/latest/dg/security-data-lake-permissions.html
+    remediation: >
+      Restrict lakeformation:GrantPermissions to Lake Formation administrators.
+      Enable CloudTrail logging for Lake Formation API calls. Audit Lake Formation
+      permission grants regularly.
+    steps:
+      - step_id: 1
+        description: Grant data lake permissions to attacker-controlled principal
+        required_permissions:
+          - action: "lakeformation:GrantPermissions"
+            resource_match: "*"
+
+  - id: secretsmanager_put_secret_value
+    name: Secrets Manager Overwrite Secret Value
+    description: >
+      An identity with secretsmanager:PutSecretValue can overwrite the value of an
+      existing secret (e.g. a database password, API key, or service credential).
+      Applications reading that secret will use the attacker-controlled value,
+      enabling credential stuffing, service disruption, or persistent access after
+      the initial compromise is remediated.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker overwrites the value of an existing secret. Applications reading that
+      secret will use the attacker-controlled value, enabling credential stuffing,
+      service disruption, or persistent access after the initial compromise is
+      remediated.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_PutSecretValue.html
+    remediation: >
+      Restrict secretsmanager:PutSecretValue to specific secret ARNs and automation
+      roles. Enable CloudTrail alerting on secret value changes. Use KMS CMK for
+      secret encryption with strict key policies.
+    steps:
+      - step_id: 1
+        description: Overwrite an existing secret value with attacker-controlled data
+        required_permissions:
+          - action: "secretsmanager:PutSecretValue"
+            resource_match: "*"
+
+  - id: s3_put_bucket_policy
+    name: S3 PutBucketPolicy (Data Exfiltration via Policy)
+    description: >
+      An identity with s3:PutBucketPolicy can modify an S3 bucket policy to grant
+      public access, cross-account access, or access to an attacker-controlled
+      principal. This enables large-scale data exfiltration without needing IAM
+      credential escalation.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker modifies an S3 bucket policy to grant access to an attacker-controlled
+      principal. This enables large-scale data exfiltration without needing IAM
+      credential escalation.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/AmazonS3/latest/userguide/add-bucket-policy.html
+    remediation: >
+      Restrict s3:PutBucketPolicy to specific bucket ARNs. Enable S3 Block Public
+      Access at the account level. Enable Object Ownership controls. Alert on bucket
+      policy changes via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Modify an S3 bucket policy to grant access to attacker-controlled principal
+        required_permissions:
+          - action: "s3:PutBucketPolicy"
+            resource_match: "*"
+
+  - id: kms_create_grant
+    name: KMS CreateGrant (Cross-Account Key Access)
+    description: >
+      An identity with kms:CreateGrant can create a KMS grant that allows an external
+      principal (their own account or a public principal) to use an existing KMS key
+      for Decrypt, Encrypt, GenerateDataKey, or ReEncrypt operations. This enables
+      decryption of data encrypted with the key from outside the account.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker creates a KMS grant allowing an external principal to use an existing
+      KMS key for decryption and encryption. This enables decryption of data encrypted
+      with the key from outside the account.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/kms/latest/developerguide/grants.html
+    remediation: >
+      Restrict kms:CreateGrant to specific key ARNs. Use key policies to limit who
+      can create grants. Enable CloudTrail alerting on grant creation. Retire unused
+      grants regularly.
+    steps:
+      - step_id: 1
+        description: Create a KMS grant allowing external principal to decrypt data
+        required_permissions:
+          - action: "kms:CreateGrant"
+            resource_match: "*"
+
+  - id: codecommit_git_push
+    name: CodeCommit GitPush (Supply Chain via CI/CD)
+    description: >
+      An identity with codecommit:GitPush can push malicious code to a CodeCommit
+      repository. If the repository has a CI/CD pipeline (CodePipeline, CodeBuild)
+      configured, the next pipeline run will execute the attacker's code with the
+      pipeline's IAM role permissions. This is a supply chain attack vector.
+    category: cross_service
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker pushes malicious code to a CodeCommit repository. The next CI/CD
+      pipeline run executes the attacker's code with the pipeline's IAM role
+      permissions, enabling supply chain compromise.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/codecommit/latest/userguide/auth-and-access-control.html
+    remediation: >
+      Protect main/production branches. Require pull request approvals. Restrict
+      codecommit:GitPush to specific repository ARNs. Enable notifications on push
+      events via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Push malicious code to a CodeCommit repository with a CI/CD pipeline
+        required_permissions:
+          - action: "codecommit:GitPush"
+            resource_match: "*"
+
+  - id: ecr_put_image_supply_chain
+    name: ECR PutImage (Container Supply Chain Attack)
+    description: >
+      An identity with ecr:InitiateLayerUpload and ecr:PutImage can push a malicious
+      container image to ECR. When ECS, EKS, or Lambda containers pull and run the
+      modified image, the attacker's code executes with the task/function's IAM role
+      permissions. This enables supply chain compromise across all services using
+      that image.
+    category: cross_service
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker pushes a malicious container image to ECR. When ECS, EKS, or Lambda
+      containers pull and run the modified image, the attacker's code executes with
+      the task/function's IAM role permissions, enabling supply chain compromise.
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://docs.aws.amazon.com/AmazonECR/latest/userguide/security_iam_id-based-policy-examples.html
+    remediation: >
+      Restrict ecr:PutImage to specific repository ARNs and CI/CD roles. Enable ECR
+      image scanning. Use ECR image signing (cosign/Notary). Implement tag
+      immutability for production repositories.
+    steps:
+      - step_id: 1
+        description: Initiate a container image layer upload to ECR
+        required_permissions:
+          - action: "ecr:InitiateLayerUpload"
+            resource_match: "*"
+      - step_id: 2
+        description: Push a malicious container image tag to ECR
+        required_permissions:
+          - action: "ecr:PutImage"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group G: Defense Evasion
+  # ---------------------------------------------------------------------------
+
+  - id: cloudtrail_stop_logging
+    name: CloudTrail StopLogging or DeleteTrail
+    description: >
+      An identity with cloudtrail:StopLogging, cloudtrail:DeleteTrail, or
+      cloudtrail:UpdateTrail can disable or modify CloudTrail logging, removing the
+      audit trail of all subsequent AWS API calls. This is typically the first action
+      taken after initial compromise to prevent detection of lateral movement and
+      escalation.
+    category: defense_evasion
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker disables or modifies CloudTrail logging, removing the audit trail of
+      all subsequent AWS API calls. This prevents detection of lateral movement and
+      escalation.
+    references:
+      - https://attack.mitre.org/techniques/T1562/008/
+      - https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-stopping-and-resuming.html
+    remediation: >
+      Apply SCP Deny for cloudtrail:StopLogging and cloudtrail:DeleteTrail. Enable
+      CloudTrail log file validation. Use CloudWatch alarms for CloudTrail
+      configuration changes. Enable Config rule cloudtrail-enabled.
+    steps:
+      - step_id: 1
+        description: Disable or modify CloudTrail logging to hide subsequent activity
+        required_permissions:
+          - action: "cloudtrail:StopLogging"
+            resource_match: "*"
+
+  - id: guardduty_delete_detector
+    name: GuardDuty DeleteDetector or Disable
+    description: >
+      An identity with guardduty:DeleteDetector, guardduty:DisassociateFromMasterAccount,
+      or guardduty:UpdateDetector (with Enable=false) can disable GuardDuty threat
+      detection, preventing automated detection of subsequent malicious activity
+      including unauthorized API calls, cryptocurrency mining, data exfiltration
+      attempts, and anomalous behavior.
+    category: defense_evasion
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker disables GuardDuty threat detection, preventing automated detection
+      of subsequent malicious activity including unauthorized API calls,
+      cryptocurrency mining, and data exfiltration attempts.
+    references:
+      - https://attack.mitre.org/techniques/T1562/
+      - https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_delete-detector.html
+    remediation: >
+      Apply SCP Deny for guardduty:DeleteDetector. Use Organizations delegated
+      administrator for GuardDuty. Enable CloudTrail alerting on GuardDuty
+      configuration changes.
+    steps:
+      - step_id: 1
+        description: Delete or disable GuardDuty detector to prevent threat detection
+        required_permissions:
+          - action: "guardduty:DeleteDetector"
+            resource_match: "*"
+
+  - id: config_stop_recording
+    name: Config StopConfigurationRecorder
+    description: >
+      An identity with config:StopConfigurationRecorder, config:DeleteConfigurationRecorder,
+      or config:DeleteDeliveryChannel can stop AWS Config recording, preventing detection
+      of resource configuration changes that may indicate ongoing compromise or policy
+      violations.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker stops AWS Config recording, preventing detection of resource
+      configuration changes that may indicate ongoing compromise or policy violations.
+    references:
+      - https://attack.mitre.org/techniques/T1562/
+      - https://docs.aws.amazon.com/config/latest/developerguide/stop-start-recorder.html
+    remediation: >
+      Apply SCP Deny for config:StopConfigurationRecorder. Use Organizations managed
+      Config rules. Enable CloudTrail alerting on Config recorder changes.
+    steps:
+      - step_id: 1
+        description: Stop AWS Config recording to hide configuration changes
+        required_permissions:
+          - action: "config:StopConfigurationRecorder"
+            resource_match: "*"
+
+  - id: securityhub_disable_controls
+    name: Security Hub BatchDisableStandards
+    description: >
+      An identity with securityhub:BatchDisableStandards, securityhub:DisassociateFromMasterAccount,
+      or securityhub:DeleteInsight can disable Security Hub compliance standards or
+      findings, reducing the security visibility of the account and hiding evidence
+      of misconfigurations created during the attack.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker disables Security Hub compliance standards or findings, reducing the
+      security visibility of the account and hiding evidence of misconfigurations
+      created during the attack.
+    references:
+      - https://attack.mitre.org/techniques/T1562/
+      - https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-disable.html
+    remediation: >
+      Apply SCP Deny for securityhub:BatchDisableStandards. Use Organizations
+      delegated administrator. Enable CloudTrail alerting on Security Hub
+      configuration changes.
+    steps:
+      - step_id: 1
+        description: Disable Security Hub compliance standards to reduce security visibility
+        required_permissions:
+          - action: "securityhub:BatchDisableStandards"
+            resource_match: "*"
+
+  - id: macie_disable
+    name: Macie DisableMacie
+    description: >
+      An identity with macie2:DisassociateFromMasterAccount, macie2:DeleteMember,
+      or macie2:DisableMacie can disable Amazon Macie sensitive data discovery and
+      monitoring, preventing detection of S3 data exfiltration attempts and exposure
+      of personally identifiable information.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker disables Amazon Macie sensitive data discovery and monitoring,
+      preventing detection of S3 data exfiltration attempts and exposure of
+      personally identifiable information.
+    references:
+      - https://attack.mitre.org/techniques/T1562/
+      - https://docs.aws.amazon.com/macie/latest/user/getting-started.html
+    remediation: >
+      Apply SCP Deny for macie2:DisableMacie. Use Organizations delegated
+      administrator. Enable CloudTrail alerting on Macie configuration changes.
+    steps:
+      - step_id: 1
+        description: Disable Macie sensitive data discovery and monitoring
+        required_permissions:
+          - action: "macie2:DisableMacie"
+            resource_match: "*"
+
+  - id: access_analyzer_delete
+    name: IAM Access Analyzer DeleteAnalyzer
+    description: >
+      An identity with access-analyzer:DeleteAnalyzer can delete IAM Access Analyzer,
+      removing continuous monitoring for external access to IAM roles, S3 buckets,
+      KMS keys, Lambda functions, SQS queues, and Secrets Manager secrets from outside
+      the account.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker deletes IAM Access Analyzer, removing continuous monitoring for external
+      access to IAM roles, S3 buckets, KMS keys, Lambda functions, SQS queues, and
+      Secrets Manager secrets from outside the account.
+    references:
+      - https://attack.mitre.org/techniques/T1562/
+      - https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-getting-started.html
+    remediation: >
+      Apply SCP Deny for access-analyzer:DeleteAnalyzer. Use Organizations managed
+      analyzer. Enable CloudTrail alerting on Access Analyzer changes.
+    steps:
+      - step_id: 1
+        description: Delete IAM Access Analyzer to remove external access monitoring
+        required_permissions:
+          - action: "access-analyzer:DeleteAnalyzer"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group H: More Compute PassRole
+  # ---------------------------------------------------------------------------
+
+  - id: passrole_mwaa
+    name: PassRole to MWAA Environment
+    description: >
+      An identity with iam:PassRole and airflow:CreateEnvironment can create a
+      Managed Workflows for Apache Airflow (MWAA) environment with an admin execution
+      role. DAG code runs with admin permissions on a schedule.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker creates MWAA environment with admin execution role. DAG code runs
+      with admin permissions on a schedule, enabling persistent privilege escalation.
+    references:
+      - https://docs.aws.amazon.com/mwaa/latest/userguide/mwaa-create-role.html
+    remediation: >
+      Restrict iam:PassRole for airflow.amazonaws.com to specific non-admin role ARNs.
+      Audit MWAA environments and their execution roles.
+    steps:
+      - step_id: 1
+        description: Create MWAA environment with admin execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "airflow:CreateEnvironment"
+            resource_match: "*"
+
+  - id: passrole_dax
+    name: PassRole to DynamoDB Accelerator Cluster
+    description: >
+      An identity with iam:PassRole and dax:CreateCluster can create a DynamoDB
+      Accelerator (DAX) cluster with an admin service role. The service role enables
+      data access bypass via the cluster.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates DAX cluster with admin service role, enabling data access bypass
+      through DynamoDB Accelerator with admin permissions.
+    references:
+      - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.access-control.html
+    remediation: >
+      Restrict iam:PassRole for dax.amazonaws.com to specific non-admin role ARNs.
+      Audit DAX clusters and their service roles.
+    steps:
+      - step_id: 1
+        description: Create DAX cluster with admin service role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "dax:CreateCluster"
+            resource_match: "*"
+
+  - id: passrole_codepipeline
+    name: PassRole to CodePipeline Pipeline
+    description: >
+      An identity with iam:PassRole and codepipeline:CreatePipeline can create a
+      CodePipeline with an admin service role. The pipeline can trigger CodeBuild,
+      deploy to ECS/Lambda, and execute arbitrary code with admin permissions on
+      each pipeline run.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker creates a CodePipeline with an admin service role. Pipeline runs trigger
+      CodeBuild and deployments with admin permissions achieving full account access.
+    references:
+      - https://docs.aws.amazon.com/codepipeline/latest/userguide/security-iam.html
+    remediation: >
+      Restrict iam:PassRole for codepipeline.amazonaws.com to specific non-admin role ARNs.
+      Audit CodePipeline service roles for excess permissions. Alert on pipeline creation.
+    steps:
+      - step_id: 1
+        description: Create CodePipeline with admin service role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "codepipeline:CreatePipeline"
+            resource_match: "*"
+
+  - id: passrole_ssm_automation
+    name: PassRole to SSM Automation Execution
+    description: >
+      An identity with iam:PassRole and ssm:StartAutomationExecution can start an SSM
+      Automation execution with an admin automation assume role. Automation documents
+      can execute arbitrary scripts on EC2, Lambda, or direct AWS API calls with admin
+      permissions.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker starts SSM Automation execution with admin automation assume role. Automation
+      documents execute arbitrary scripts and AWS API calls with admin permissions.
+    references:
+      - https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-setup.html
+    remediation: >
+      Restrict iam:PassRole for ssm.amazonaws.com to specific non-admin role ARNs.
+      Restrict ssm:StartAutomationExecution to specific documents and accounts.
+    steps:
+      - step_id: 1
+        description: Start SSM Automation execution with admin automation role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "ssm:StartAutomationExecution"
+            resource_match: "*"
+
+  - id: passrole_rolesanywhere
+    name: PassRole to IAM Roles Anywhere Profile
+    description: >
+      An identity with iam:PassRole and rolesanywhere:CreateProfile can create a
+      Roles Anywhere profile with an admin IAM role. Any external workload presenting
+      a valid certificate from a trusted anchor can assume the admin role.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker creates a Roles Anywhere profile with an admin IAM role. Any external
+      workload with a valid certificate from a trusted anchor can assume the admin role,
+      enabling persistent external access.
+    references:
+      - https://docs.aws.amazon.com/rolesanywhere/latest/userguide/getting-started.html
+    remediation: >
+      Restrict iam:PassRole for rolesanywhere.amazonaws.com to specific non-admin role ARNs.
+      Audit trust anchors and profiles. Restrict who can create profiles via SCP.
+    steps:
+      - step_id: 1
+        description: Create Roles Anywhere profile with admin IAM role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "rolesanywhere:CreateProfile"
+            resource_match: "*"
+
+  - id: passrole_pinpoint
+    name: PassRole to Pinpoint Campaign
+    description: >
+      An identity with iam:PassRole and mobiletargeting:CreateCampaign can create a
+      Pinpoint campaign with an admin Lambda function role to trigger data access.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.70
+    outcome: >
+      Attacker creates Pinpoint campaign with admin Lambda function role. Campaign
+      execution triggers data access with admin permissions.
+    references:
+      - https://docs.aws.amazon.com/pinpoint/latest/developerguide/permissions-actions.html
+    remediation: >
+      Restrict iam:PassRole for pinpoint.amazonaws.com to specific non-admin role ARNs.
+      Audit Pinpoint campaigns and their Lambda roles.
+    steps:
+      - step_id: 1
+        description: Create Pinpoint campaign with admin Lambda function role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "mobiletargeting:CreateCampaign"
+            resource_match: "*"
+
+  - id: passrole_ses
+    name: PassRole to SES Receipt Rule (Lambda Invoke)
+    description: >
+      An identity with iam:PassRole, ses:CreateReceiptRule, and ses:CreateReceiptRuleSet
+      can create an SES receipt rule that invokes a Lambda function with admin role on
+      incoming emails.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker creates SES receipt rule that invokes a Lambda function with admin role
+      on incoming emails, enabling persistent privilege escalation triggered by email.
+    references:
+      - https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-lambda.html
+    remediation: >
+      Restrict iam:PassRole for ses.amazonaws.com to specific non-admin role ARNs.
+      Audit SES receipt rules and their Lambda function roles.
+    steps:
+      - step_id: 1
+        description: Create SES receipt rule set with admin Lambda role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "ses:CreateReceiptRuleSet"
+            resource_match: "*"
+      - step_id: 2
+        description: Create SES receipt rule to invoke Lambda with admin role
+        required_permissions:
+          - action: "ses:CreateReceiptRule"
+            resource_match: "*"
+
+  - id: passrole_codestar
+    name: PassRole to CodeStar Project
+    description: >
+      An identity with iam:PassRole and codestar:CreateProject can create a CodeStar
+      project with an admin toolchain role. Project creation provisions infrastructure
+      and CI/CD pipelines with admin permissions.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker creates CodeStar project with admin toolchain role. Project provisions
+      infrastructure and CI/CD pipelines with admin permissions achieving full account access.
+    references:
+      - https://docs.aws.amazon.com/codestar/latest/userguide/access-permissions.html
+    remediation: >
+      Restrict iam:PassRole for codestar.amazonaws.com to specific non-admin role ARNs.
+      Restrict codestar:CreateProject via SCP. Audit CodeStar projects and toolchain roles.
+    steps:
+      - step_id: 1
+        description: Create CodeStar project with admin toolchain role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "codestar:CreateProject"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group I: Direct IAM Escalation (additional)
+  # ---------------------------------------------------------------------------
+
+  - id: iam_delete_virtual_mfa
+    name: Deactivate and Delete MFA Device
+    description: >
+      An identity with iam:DeactivateMFADevice and iam:DeleteVirtualMFADevice can
+      remove MFA from admin users, making their credentials usable without the second
+      factor. Enables credential stuffing against previously MFA-protected admin accounts.
+    category: direct_iam
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker removes MFA from admin users. Their long-term credentials (access keys
+      or password) become immediately usable without MFA, enabling direct admin access.
+    references:
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_DeactivateMFADevice.html
+    remediation: >
+      Restrict iam:DeactivateMFADevice and iam:DeleteVirtualMFADevice to break-glass
+      procedures only. Apply SCP deny. Enable CloudTrail alerting on MFA device changes.
+    steps:
+      - step_id: 1
+        description: Deactivate MFA device on admin user
+        required_permissions:
+          - action: "iam:DeactivateMFADevice"
+            resource_match: "*"
+      - step_id: 2
+        description: Delete virtual MFA device
+        required_permissions:
+          - action: "iam:DeleteVirtualMFADevice"
+            resource_match: "*"
+
+  - id: iam_detach_policy_remove_guardrails
+    name: Detach Security Guardrail Policies
+    description: >
+      An identity with iam:DetachRolePolicy and iam:DetachUserPolicy can remove Deny
+      policies (security guardrails, permission boundaries attached as policies) from
+      identities. If a restrictive managed policy prevents escalation actions, removing
+      it re-enables them.
+    category: direct_iam
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker removes restrictive managed policies acting as security guardrails from
+      identities, re-enabling previously blocked escalation paths for all affected identities.
+    references:
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_DetachRolePolicy.html
+    remediation: >
+      Restrict DetachRolePolicy/DetachUserPolicy to specific policy ARNs via conditions.
+      Apply SCP deny for detachment of security policies. Alert on policy detachment events.
+    steps:
+      - step_id: 1
+        description: Detach security guardrail policy from role
+        required_permissions:
+          - action: "iam:DetachRolePolicy"
+            resource_match: "*"
+      - step_id: 2
+        description: Detach security guardrail policy from user
+        required_permissions:
+          - action: "iam:DetachUserPolicy"
+            resource_match: "*"
+
+  - id: iam_set_security_token_service_preferences
+    name: Set STS Token Service Preferences (Bypass Regional Controls)
+    description: >
+      An identity with iam:SetSecurityTokenServicePreferences can change STS API
+      endpoints from regional to global, potentially bypassing regional SCP restrictions
+      or VPC endpoint policies that only apply to regional endpoints.
+    category: direct_iam
+    severity: MEDIUM
+    confidence_base: 0.70
+    outcome: >
+      Attacker changes STS endpoints to global, potentially bypassing regional SCPs or
+      VPC endpoint policies, enabling previously blocked escalation paths.
+    references:
+      - https://docs.aws.amazon.com/IAM/latest/APIReference/API_SetSecurityTokenServicePreferences.html
+    remediation: >
+      Restrict iam:SetSecurityTokenServicePreferences via SCP. Monitor CloudTrail for
+      SetSecurityTokenServicePreferences events.
+    steps:
+      - step_id: 1
+        description: Change STS token service preferences to bypass regional controls
+        required_permissions:
+          - action: "iam:SetSecurityTokenServicePreferences"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group J: Data Exfiltration Escalation
+  # ---------------------------------------------------------------------------
+
+  - id: rds_snapshot_export
+    name: RDS Snapshot Export to S3
+    description: >
+      An identity with rds:CreateDBSnapshot, rds:StartExportTask, and iam:PassRole can
+      create an RDS snapshot and export it to S3 using an admin data access role. Entire
+      database contents are written to an attacker-controlled S3 location.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker creates RDS snapshot and exports it to S3 via admin data access role.
+      Entire database contents are written to an attacker-controlled S3 location.
+    references:
+      - https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ExportSnapshot.html
+    remediation: >
+      Restrict rds:StartExportTask and rds:CreateDBSnapshot. Restrict iam:PassRole for
+      rds.amazonaws.com. Restrict export destinations via resource conditions.
+    steps:
+      - step_id: 1
+        description: Create RDS snapshot for export
+        required_permissions:
+          - action: "rds:CreateDBSnapshot"
+            resource_match: "*"
+      - step_id: 2
+        description: Export snapshot to S3 with admin data access role
+        required_permissions:
+          - action: "rds:StartExportTask"
+            resource_match: "*"
+          - action: "iam:PassRole"
+            resource_match: "*"
+
+  - id: dynamodb_export_to_s3
+    name: DynamoDB Table Export to S3
+    description: >
+      An identity with dynamodb:ExportTableToPointInTime can export an entire DynamoDB
+      table to S3. If the calling identity has cross-account S3 write access or can
+      control the export bucket, full table contents are exfiltrated.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker exports entire DynamoDB table to S3. If the export bucket is attacker-controlled
+      or cross-account accessible, full table contents are exfiltrated.
+    references:
+      - https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DataExport.html
+    remediation: >
+      Restrict dynamodb:ExportTableToPointInTime. Monitor exports via CloudTrail.
+      Use S3 bucket policies to prevent cross-account export destinations.
+    steps:
+      - step_id: 1
+        description: Export DynamoDB table to S3
+        required_permissions:
+          - action: "dynamodb:ExportTableToPointInTime"
+            resource_match: "*"
+
+  - id: s3_batch_operations_with_passrole
+    name: S3 Batch Operations with PassRole
+    description: >
+      An identity with iam:PassRole and s3:CreateJob (S3 Batch Operations) can create
+      an S3 Batch Operations job with an admin Lambda invoke role. The job invokes a
+      Lambda function on every object in a bucket with admin permissions.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.80
+    outcome: >
+      Attacker creates S3 Batch Operations job with admin Lambda invoke role. Lambda
+      invoked on every bucket object with admin permissions enables mass data processing
+      or exfiltration.
+    references:
+      - https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-iam-role-policies.html
+    remediation: >
+      Restrict iam:PassRole for batchoperations.s3.amazonaws.com. Restrict s3:CreateJob.
+      Audit S3 Batch Operations jobs and their Lambda roles.
+    steps:
+      - step_id: 1
+        description: Create S3 Batch Operations job with admin Lambda invoke role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "s3:CreateJob"
+            resource_match: "*"
+
+  - id: glue_get_catalog_data
+    name: Glue Data Catalog Enumeration
+    description: >
+      An identity with glue:GetTable, glue:GetTables, and glue:BatchGetPartition can
+      read Glue Data Catalog metadata to map all registered data sources, databases,
+      and table locations. Combined with direct S3/RDS access, enables targeted data
+      exfiltration.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker reads Glue Data Catalog metadata to map all registered data sources,
+      databases, and table locations enabling targeted data exfiltration.
+    references:
+      - https://docs.aws.amazon.com/glue/latest/dg/access-control-overview.html
+    remediation: >
+      Restrict Glue Data Catalog access using Lake Formation. Apply resource-level
+      conditions on glue:GetTable. Enable CloudTrail alerting on catalog enumeration.
+    steps:
+      - step_id: 1
+        description: Enumerate Glue Data Catalog tables and databases
+        required_permissions:
+          - action: "glue:GetTables"
+            resource_match: "*"
+      - step_id: 2
+        description: Read table metadata and partition information
+        required_permissions:
+          - action: "glue:GetTable"
+            resource_match: "*"
+          - action: "glue:BatchGetPartition"
+            resource_match: "*"
+
+  - id: redshift_get_credentials
+    name: Redshift GetClusterCredentials (Temporary DB Admin)
+    description: >
+      An identity with redshift:GetClusterCredentials can generate temporary Redshift
+      database credentials for any database user including admin users. No password
+      required — credentials valid for up to 1 hour with full database access.
+    category: credential_access
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker generates temporary Redshift database credentials for any database user
+      including admin users. Full database access achieved without knowing any password.
+    references:
+      - https://docs.aws.amazon.com/redshift/latest/mgmt/generating-user-credentials.html
+    remediation: >
+      Restrict redshift:GetClusterCredentials to specific cluster, database, and db-user
+      ARNs via resource conditions. Use IAM conditions to limit credential scope.
+    steps:
+      - step_id: 1
+        description: Generate temporary Redshift database credentials for admin user
+        required_permissions:
+          - action: "redshift:GetClusterCredentials"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group K: Network and Infrastructure
+  # ---------------------------------------------------------------------------
+
+  - id: waf_delete_protection
+    name: WAF DeleteWebACL or Disassociate (Defense Evasion)
+    description: >
+      An identity with wafv2:DeleteWebACL or wafv2:DisassociateWebACL can remove WAF
+      web ACL from protected resources (ALB, CloudFront, API Gateway). Subsequent attacks
+      against those resources are no longer blocked by WAF rules.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.85
+    outcome: >
+      Attacker removes WAF web ACL from protected resources. Subsequent attacks against
+      those resources bypass WAF protection enabling injection, DDoS, and API abuse attacks.
+    references:
+      - https://docs.aws.amazon.com/waf/latest/developerguide/waf-chapter.html
+      - https://attack.mitre.org/techniques/T1562/
+    remediation: >
+      Apply SCP deny for wafv2:DeleteWebACL. Alert on WAF configuration changes via
+      CloudTrail. Use AWS Config rule to detect WAF removal.
+    steps:
+      - step_id: 1
+        description: Delete or disassociate WAF web ACL from protected resources
+        required_permissions:
+          - action: "wafv2:DeleteWebACL"
+            resource_match: "*"
+
+  - id: route53_modify_records
+    name: Route53 DNS Record Modification
+    description: >
+      An identity with route53:ChangeResourceRecordSets can modify DNS records. Can
+      redirect legitimate domain traffic to attacker-controlled servers for phishing,
+      credential harvesting, or traffic interception.
+    category: cross_service
+    severity: CRITICAL
+    confidence_base: 0.85
+    outcome: >
+      Attacker modifies DNS records to redirect legitimate domain traffic to attacker-controlled
+      servers enabling phishing, credential harvesting, or man-in-the-middle attacks.
+    references:
+      - https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html
+      - https://attack.mitre.org/techniques/T1584/
+    remediation: >
+      Restrict route53:ChangeResourceRecordSets to specific hosted zone IDs. Enable Route53
+      query logging. Alert on DNS record changes via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Modify DNS records to redirect traffic to attacker-controlled servers
+        required_permissions:
+          - action: "route53:ChangeResourceRecordSets"
+            resource_match: "*"
+
+  - id: acm_export_private_key
+    name: ACM ExportCertificate (Private Key Exfiltration)
+    description: >
+      An identity with acm:ExportCertificate can export private key material from ACM
+      certificates (only exportable certificates). Enables impersonation of TLS-protected
+      services and man-in-the-middle attacks.
+    category: credential_access
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker exports private key material from ACM certificates. Enables impersonation
+      of TLS-protected services and man-in-the-middle attacks on encrypted traffic.
+    references:
+      - https://docs.aws.amazon.com/acm/latest/APIReference/API_ExportCertificate.html
+      - https://attack.mitre.org/techniques/T1552/004/
+    remediation: >
+      Restrict acm:ExportCertificate. Use non-exportable ACM certificates where possible.
+      Audit exportable certificate usage. Enable CloudTrail alerting on ExportCertificate calls.
+    steps:
+      - step_id: 1
+        description: Export private key material from ACM certificate
+        required_permissions:
+          - action: "acm:ExportCertificate"
+            resource_match: "*"
+
+  - id: vpc_modify_route_tables
+    name: VPC Route Table Modification (Traffic Interception)
+    description: >
+      An identity with ec2:CreateRoute and ec2:ReplaceRoute can add or replace VPC route
+      table entries to redirect traffic through attacker-controlled gateways, enabling
+      man-in-the-middle attacks on internal traffic.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker modifies VPC route tables to redirect traffic through attacker-controlled
+      gateways enabling man-in-the-middle attacks on internal network traffic.
+    references:
+      - https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html
+      - https://attack.mitre.org/techniques/T1557/
+    remediation: >
+      Restrict ec2:CreateRoute and ec2:ReplaceRoute via SCP. Enable AWS Config rule for
+      route table changes. Alert on route table modifications via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Add or replace VPC route to redirect traffic
+        required_permissions:
+          - action: "ec2:CreateRoute"
+            resource_match: "*"
+      - step_id: 2
+        description: Replace existing route with attacker-controlled gateway
+        required_permissions:
+          - action: "ec2:ReplaceRoute"
+            resource_match: "*"
+
+  - id: cloudwatch_delete_alarms
+    name: CloudWatch DeleteAlarms or DisableAlarmActions (Defense Evasion)
+    description: >
+      An identity with cloudwatch:DeleteAlarms or cloudwatch:DisableAlarmActions can
+      delete or disable CloudWatch alarms including security alarms (unusual IAM activity,
+      root login, unauthorized API calls). Subsequent malicious activity does not trigger alerts.
+    category: defense_evasion
+    severity: HIGH
+    confidence_base: 0.82
+    outcome: >
+      Attacker deletes or disables CloudWatch alarms. Subsequent malicious activity does
+      not trigger security alerts, enabling undetected lateral movement and escalation.
+    references:
+      - https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_DeleteAlarms.html
+      - https://attack.mitre.org/techniques/T1562/
+    remediation: >
+      Apply SCP deny for cloudwatch:DeleteAlarms on security-critical alarms. Use alarm
+      names as resource conditions. Enable CloudTrail alerting on alarm deletion.
+    steps:
+      - step_id: 1
+        description: Delete or disable CloudWatch security alarms
+        required_permissions:
+          - action: "cloudwatch:DeleteAlarms"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group L: Organization-Level Escalation
+  # ---------------------------------------------------------------------------
+
+  - id: organizations_create_account
+    name: Create AWS Account in Organization
+    description: >
+      An identity with organizations:CreateAccount can create a new AWS account in the
+      organization. The new account has an OrganizationAccountAccessRole that can be
+      assumed from the management account. New account starts with no security guardrails.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.90
+    outcome: >
+      Attacker creates a new AWS account with an OrganizationAccountAccessRole assumable
+      from the management account. New account provides a fresh environment with no
+      security controls for staging further attacks.
+    references:
+      - https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_accounts_create.html
+      - https://attack.mitre.org/techniques/T1578/
+    remediation: >
+      Restrict organizations:CreateAccount to the management account only via SCP.
+      Alert on account creation. Require approval workflow for new account provisioning.
+    steps:
+      - step_id: 1
+        description: Create new AWS account in organization
+        required_permissions:
+          - action: "organizations:CreateAccount"
+            resource_match: "*"
+
+  - id: organizations_leave_org
+    name: Remove Account from AWS Organization
+    description: >
+      An identity with organizations:LeaveOrganization can remove the current account
+      from the AWS Organization. This removes ALL SCP restrictions, GuardDuty delegated
+      admin, Security Hub delegated admin, and other org-level controls.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker removes account from organization. ALL SCP restrictions, GuardDuty, Security
+      Hub, and other org-level controls are removed. Account becomes completely unmanaged.
+    references:
+      - https://docs.aws.amazon.com/organizations/latest/APIReference/API_LeaveOrganization.html
+    remediation: >
+      Apply SCP deny for organizations:LeaveOrganization in all member accounts.
+      Alert on org detachment attempts via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Remove account from AWS Organization to bypass all SCP controls
+        required_permissions:
+          - action: "organizations:LeaveOrganization"
+            resource_match: "*"
+
+  - id: organizations_modify_policies
+    name: Modify or Detach Organization SCPs
+    description: >
+      An identity with organizations:UpdatePolicy and organizations:DetachPolicy can
+      modify or detach SCPs protecting member accounts. Removing a restrictive SCP
+      re-enables all previously blocked escalation paths for all identities in that account.
+    category: direct_iam
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker modifies or detaches SCPs from member accounts. Previously blocked
+      escalation paths become available for all identities in affected accounts.
+    references:
+      - https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+    remediation: >
+      Restrict Org policy management to the management account. Require MFA for policy
+      changes. Alert on SCP modification and detachment via CloudTrail.
+    steps:
+      - step_id: 1
+        description: Modify organization SCP to remove restrictions
+        required_permissions:
+          - action: "organizations:UpdatePolicy"
+            resource_match: "*"
+      - step_id: 2
+        description: Detach SCP from target account or OU
+        required_permissions:
+          - action: "organizations:DetachPolicy"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Group M: New Service Patterns
+  # ---------------------------------------------------------------------------
+
+  - id: passrole_verified_permissions
+    name: PassRole to Verified Permissions Policy Store
+    description: >
+      An identity with iam:PassRole and verifiedpermissions:CreatePolicyStore can create
+      an Amazon Verified Permissions store with an admin role. Policy evaluation functions
+      can access AWS resources using the passed role.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates Verified Permissions policy store with admin role. Policy evaluation
+      functions access AWS resources with admin permissions.
+    references:
+      - https://docs.aws.amazon.com/verifiedpermissions/latest/apireference/API_CreatePolicyStore.html
+    remediation: >
+      Restrict iam:PassRole for verifiedpermissions.amazonaws.com to specific non-admin role ARNs.
+      Audit Verified Permissions policy stores and their roles.
+    steps:
+      - step_id: 1
+        description: Create Verified Permissions policy store with admin role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "verifiedpermissions:CreatePolicyStore"
+            resource_match: "*"
+
+  - id: passrole_connect
+    name: PassRole to Amazon Connect Instance
+    description: >
+      An identity with iam:PassRole and connect:CreateInstance can create an Amazon
+      Connect instance with an admin service role. Contact center Lambda functions
+      execute with admin permissions.
+    category: compute_passrole
+    severity: MEDIUM
+    confidence_base: 0.72
+    outcome: >
+      Attacker creates Amazon Connect instance with admin service role. Contact center
+      Lambda functions execute with admin permissions enabling account compromise.
+    references:
+      - https://docs.aws.amazon.com/connect/latest/adminguide/security-iam.html
+    remediation: >
+      Restrict iam:PassRole for connect.amazonaws.com to specific non-admin role ARNs.
+      Audit Connect instances and their service roles.
+    steps:
+      - step_id: 1
+        description: Create Amazon Connect instance with admin service role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "connect:CreateInstance"
+            resource_match: "*"
+
+  - id: ssm_start_session
+    name: SSM StartSession to EC2 Instance with Admin Profile
+    description: >
+      An identity with ssm:StartSession can open an interactive shell session to any
+      EC2 instance managed by SSM. If the instance has an admin instance profile,
+      attacker retrieves credentials from the metadata endpoint. No SSH key required.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: >
+      Attacker opens interactive shell session to EC2 instance with admin IAM role and
+      retrieves admin credentials from the instance metadata endpoint, achieving full
+      account access without SSH keys.
+    references:
+      - https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html
+      - https://attack.mitre.org/techniques/T1021/
+    remediation: >
+      Restrict ssm:StartSession to specific instance IDs and targets. Require Session Manager
+      preferences logging. Use SSM document-based session restrictions.
+    steps:
+      - step_id: 1
+        description: Open interactive shell session to EC2 instance with admin IAM role
+        required_permissions:
+          - action: "ssm:StartSession"
+            resource_match: "*"
+
+  - id: ec2_instance_connect
+    name: EC2 Instance Connect (SSH Key Injection)
+    description: >
+      An identity with ec2-instance-connect:SendSSHPublicKey can push their SSH public
+      key to any EC2 instance for 60 seconds and SSH in. If instance has admin IAM role,
+      credentials are accessible from within the session.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker injects SSH public key to EC2 instance and SSHs in. If instance has admin
+      IAM role, credentials are retrieved from instance metadata achieving full account access.
+    references:
+      - https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-connect-methods.html
+      - https://attack.mitre.org/techniques/T1021/004/
+    remediation: >
+      Restrict ec2-instance-connect:SendSSHPublicKey to specific instance IDs. Disable
+      EC2 Instance Connect for non-development instances. Use SSM Session Manager instead.
+    steps:
+      - step_id: 1
+        description: Push SSH public key to EC2 instance with admin IAM role
+        required_permissions:
+          - action: "ec2-instance-connect:SendSSHPublicKey"
+            resource_match: "*"
+
+  - id: lightsail_get_instance_access
+    name: Lightsail GetInstanceAccessDetails (Credential Access)
+    description: >
+      An identity with lightsail:GetInstanceAccessDetails can retrieve temporary SSH
+      credentials for any Lightsail instance. If the instance has an attached IAM role
+      via Lightsail-IAM integration, credentials are accessible from the SSH session.
+    category: credential_access
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: >
+      Attacker retrieves temporary SSH credentials for Lightsail instance. If instance
+      has IAM role with admin permissions, those credentials are accessible from the session.
+    references:
+      - https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_GetInstanceAccessDetails.html
+    remediation: >
+      Restrict lightsail:GetInstanceAccessDetails to specific instance ARNs. Audit
+      Lightsail instances for attached IAM roles with excess permissions.
+    steps:
+      - step_id: 1
+        description: Retrieve temporary SSH credentials for Lightsail instance with admin role
+        required_permissions:
+          - action: "lightsail:GetInstanceAccessDetails"
+            resource_match: "*"
+
+  - id: cognito_set_identity_pool_roles
+    name: Cognito SetIdentityPoolRoles (Escalate Unauthenticated Role)
+    description: >
+      An identity with cognito-identity:SetIdentityPoolRoles can replace the IAM roles
+      associated with a Cognito identity pool including the unauthenticated role. By
+      replacing the unauthenticated role with an admin role, any user calling
+      GetCredentialsForIdentity receives admin credentials without authentication.
+    category: credential_access
+    severity: CRITICAL
+    confidence_base: 0.88
+    outcome: >
+      Attacker replaces Cognito identity pool unauthenticated role with admin role. Any
+      caller using unauthenticated access receives admin AWS credentials, achieving full
+      account compromise via the Cognito endpoint.
+    references:
+      - https://docs.aws.amazon.com/cognitoidentity/latest/APIReference/API_SetIdentityPoolRoles.html
+    remediation: >
+      Restrict cognito-identity:SetIdentityPoolRoles to specific identity pool ARNs.
+      Enable CloudTrail alerting on SetIdentityPoolRoles calls. Audit Cognito identity pool
+      role assignments regularly.
+    steps:
+      - step_id: 1
+        description: Replace Cognito identity pool unauthenticated role with admin role
+        required_permissions:
+          - action: "cognito-identity:SetIdentityPoolRoles"
+            resource_match: "*"
