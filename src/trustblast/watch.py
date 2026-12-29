@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import signal
-import sys
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional, Callable
+from types import FrameType
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -44,42 +45,42 @@ def _scan_filename(output_dir: Path, timestamp: str) -> Path:
     return output_dir / f"scan-{safe_ts}.json"
 
 
-def _find_latest_scan(output_dir: Path) -> Optional[Path]:
+def _find_latest_scan(output_dir: Path) -> Path | None:
     """Find the most recently created scan file in output_dir."""
     scans = sorted(output_dir.glob("scan-*.json"))
     return scans[-1] if scans else None
 
 
 def run_watch(
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
     interval_str: str = "6h",
     output_dir: str = "./trustblast-scans",
-    webhook_url: Optional[str] = None,
+    webhook_url: str | None = None,
     webhook_type: str = "slack",     # "slack" or "generic"
     min_severity: str = "HIGH",      # minimum severity to alert on
     max_hops: int = 5,
     min_confidence: float = 0.1,
-    scp_file: Optional[str] = None,
-    target_arn: Optional[str] = None,   # None = scan-account, ARN = analyze single
-    on_diff_callback: Optional[Callable] = None,  # for testing
+    scp_file: str | None = None,
+    target_arn: str | None = None,   # None = scan-account, ARN = analyze single
+    on_diff_callback: Callable[..., Any] | None = None,  # for testing
 ) -> None:
     """
     Main watch loop. Runs indefinitely until SIGINT/SIGTERM.
     """
-    from .alerts import send_slack_alert, send_generic_webhook
+    from .alerts import send_generic_webhook, send_slack_alert
     from .diff import compute_diff
 
     interval_secs = parse_interval(interval_str)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
-    min_sev_val = SEVERITY_ORDER.get(min_severity, 3)
+    severity_order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+    min_sev_val = severity_order.get(min_severity.upper(), 3)
 
     # Handle graceful shutdown
     shutdown_requested = [False]
-    def _handle_signal(signum, frame):
+    def _handle_signal(signum: int, frame: FrameType | None) -> None:
         logger.info("Shutdown signal received — stopping watch loop after current scan")
         shutdown_requested[0] = True
     signal.signal(signal.SIGINT, _handle_signal)
@@ -94,7 +95,7 @@ def run_watch(
 
     while not shutdown_requested[0]:
         scan_count += 1
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         scan_file = _scan_filename(out_dir, now)
 
         logger.info("Running scan #%d at %s → %s", scan_count, now, scan_file)
@@ -120,7 +121,7 @@ def run_watch(
 
         except Exception as exc:
             logger.error("Scan #%d failed: %s", scan_count, exc)
-            time.sleep(60)  # brief pause before retry
+            _sleep(60, shutdown_requested)  # brief pause before retry, still stoppable with Ctrl+C
             continue
 
         # Find previous scan for diff
@@ -144,7 +145,7 @@ def run_watch(
                 if diff.has_regressions:
                     high_sev_new = [
                         f for f in diff.new_findings
-                        if SEVERITY_ORDER.get(f.confidence_level, 0) >= min_sev_val
+                        if severity_order.get(f.severity, 0) >= min_sev_val
                     ]
                     if high_sev_new:
                         account_id = _extract_account_id(scan_data)
@@ -180,31 +181,40 @@ def run_watch(
 
         logger.info("Next scan in %s — press Ctrl+C to stop", interval_str)
         # Sleep in small increments so Ctrl+C is responsive
-        elapsed = 0
-        while elapsed < interval_secs and not shutdown_requested[0]:
-            time.sleep(min(10, interval_secs - elapsed))
-            elapsed += 10
+        _sleep(interval_secs, shutdown_requested)
 
     logger.info("trustblast watch stopped after %d scan(s)", scan_count)
 
 
-def _run_analyze(arn: str, **kwargs) -> dict:
+def _sleep(seconds: float, stop: list[bool]) -> None:
+    """Sleep up to `seconds`, waking every few seconds so a shutdown request is honoured."""
+    deadline = time.monotonic() + seconds
+    while not stop[0]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(5.0, remaining))
+
+
+def _run_analyze(arn: str, **kwargs: Any) -> dict[str, Any]:
     """Run trustblast analyze and return the FindingSet as a dict."""
     from .analyzer import analyze
     fs = analyze(arn=arn, **{k: v for k, v in kwargs.items() if k in
                               ['profile', 'region', 'max_hops', 'min_confidence', 'scp_file']})
-    return json.loads(fs.model_dump_json())
+    data: dict[str, Any] = json.loads(fs.model_dump_json())
+    return data
 
 
-def _run_scan_account(**kwargs) -> dict:
+def _run_scan_account(**kwargs: Any) -> dict[str, Any]:
     """Run trustblast scan-account and return the AccountScanResult as a dict."""
     from .analyzer import scan_account
     result = scan_account(**{k: v for k, v in kwargs.items() if k in
                               ['profile', 'region', 'max_hops', 'min_confidence', 'scp_file']})
-    return result.to_dict()
+    out: dict[str, Any] = result.to_dict()
+    return out
 
 
-def _count_findings(scan_data: dict) -> int:
+def _count_findings(scan_data: dict[str, Any]) -> int:
     if "findings" in scan_data:
         return len(scan_data["findings"])
     total = 0
@@ -213,5 +223,5 @@ def _count_findings(scan_data: dict) -> int:
     return total
 
 
-def _extract_account_id(scan_data: dict) -> str:
-    return scan_data.get("account_id", "unknown")
+def _extract_account_id(scan_data: dict[str, Any]) -> str:
+    return str(scan_data.get("account_id", "unknown"))

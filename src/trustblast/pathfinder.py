@@ -7,11 +7,10 @@ PatternMatcher — checks if a node's effective_permissions match escalation pat
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
-from .domain import Permission
-from .graph import ADMIN_TERMINAL_ID, AttackPath, IdentityGraph, IdentityNode, PermissionEdge
+from .graph import AttackPath, IdentityGraph, IdentityNode
 from .patterns import EscalationPattern
-
 
 # ---------------------------------------------------------------------------
 # AdminCheckResult + AdminAccessChecker
@@ -24,7 +23,7 @@ class AdminCheckResult:
     confidence: float
     # Structured form of `evidence`: one dict per granting permission, shaped like the edge
     # evidence_refs used elsewhere (source, action, resource, raw_statement, ...).
-    grants: list[dict] = field(default_factory=list)
+    grants: list[dict[str, Any]] = field(default_factory=list)
 
 
 class AdminAccessChecker:
@@ -34,7 +33,7 @@ class AdminAccessChecker:
 
     def check(self, node: IdentityNode) -> AdminCheckResult:
         evidence: list[str] = []
-        grants: list[dict] = []
+        grants: list[dict[str, Any]] = []
 
         # Check attached managed policies
         if self.ADMIN_POLICY_ARN in node.attached_policy_arns:

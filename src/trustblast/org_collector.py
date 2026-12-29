@@ -7,21 +7,23 @@ Falls back gracefully if permissions are absent or account is not in an org.
 """
 
 from __future__ import annotations
+
 import json
 import logging
-from typing import Any, Optional
-import boto3
-from .awsauth import make_session
+from typing import Any
+
 from botocore.exceptions import ClientError
+
+from .awsauth import make_session
 
 logger = logging.getLogger(__name__)
 
 
 def collect_scps_for_account(
     account_id: str,
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
-) -> tuple[list[dict], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     """
     Collect all SCPs applying to account_id from the Org hierarchy.
     Returns (scp_docs, notes) where:
@@ -78,7 +80,7 @@ def collect_scps_for_account(
         return [], notes
 
     # Step 4: Fetch each SCP document
-    scp_docs: list[dict] = []
+    scp_docs: list[dict[str, Any]] = []
     for policy_id in scp_ids:
         try:
             resp = org.describe_policy(PolicyId=policy_id)

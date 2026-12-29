@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from trustblast.domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission
 from trustblast.graph import (
     ADMIN_TERMINAL_ID,
@@ -11,7 +9,7 @@ from trustblast.graph import (
     IdentityNode,
     PermissionEdge,
 )
-from trustblast.pathfinder import AdminAccessChecker, AdminCheckResult, PathFinder
+from trustblast.pathfinder import AdminAccessChecker, PathFinder
 from trustblast.patterns import load_builtin_patterns
 
 

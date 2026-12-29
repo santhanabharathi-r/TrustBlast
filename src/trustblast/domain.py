@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
 
 class ConfidenceLevelEnum(str, Enum):
@@ -17,7 +17,7 @@ class ConfidenceLevelEnum(str, Enum):
     THEORETICAL = "THEORETICAL"  # score <  0.20
 
     @staticmethod
-    def from_score(score: float) -> "ConfidenceLevelEnum":
+    def from_score(score: float) -> ConfidenceLevelEnum:
         if score >= 0.85:
             return ConfidenceLevelEnum.HIGH
         if score >= 0.50:
@@ -183,18 +183,18 @@ class Permission:
     source:     str   # policy ARN or "inline:<resource-arn>/<policy-name>"
     # Evidence fields — populated by collector, used by analyzer
     statement_index:    int  = 0                            # 0-based index in Statement array
-    raw_statement:      dict = field(default_factory=dict)  # verbatim statement from policy doc
+    raw_statement:      dict[str, Any] = field(default_factory=dict)  # verbatim statement from policy doc
     source_api:         str  = ""                           # e.g. "iam:GetRolePolicy"
     policy_type:        str  = "identity_managed"           # PolicyType value string
     policy_version_id:  str  = ""                           # e.g. "v3"; empty for inline
     retrieved_at:       str  = ""                           # ISO-8601 UTC
     # NotAction / NotResource support. An `Allow` + `NotAction: [X]` statement is stored as
     # action="*" with not_actions=[X] ("everything except X"). Same idea for NotResource.
-    not_actions:        list = field(default_factory=list)
-    not_resources:      list = field(default_factory=list)
+    not_actions:        list[Any] = field(default_factory=list)
+    not_resources:      list[Any] = field(default_factory=list)
     # Conditional Deny statements that cover this permission but may not apply at runtime
     # (e.g. "deny unless MFA / from corp IP"). Each: {"source", "statement_index", "condition_keys"}.
-    conditional_denies: list = field(default_factory=list)
+    conditional_denies: list[Any] = field(default_factory=list)
 
     def covers_action(self, required: str) -> bool:
         """True if this permission's action (honouring NotAction exclusions) covers `required`."""

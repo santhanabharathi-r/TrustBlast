@@ -4,8 +4,6 @@ Tests for trustblast.scoring — blast radius score computation.
 
 from __future__ import annotations
 
-import pytest
-
 from trustblast.domain import (
     AssumptionCategory,
     ConfidenceLevelEnum,
@@ -21,8 +19,7 @@ from trustblast.findings import (
     PolicyStatementRef,
     RemediationStep,
 )
-from trustblast.scoring import BlastRadiusScore, compute_blast_radius
-
+from trustblast.scoring import compute_blast_radius
 
 # ---------------------------------------------------------------------------
 # Helpers (copied pattern from test_findings.py)

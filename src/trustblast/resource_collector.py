@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
-import boto3
-from .awsauth import make_session
 from botocore.exceptions import ClientError
+
+from .awsauth import make_session
 
 logger = logging.getLogger(__name__)
 
@@ -26,13 +26,13 @@ class AdminResource:
     resource_type: str       # "ec2_instance" | "lambda_function" | "ecs_task_definition"
     execution_role_arn: str
     region: str
-    extra: dict = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def collect_admin_execution_resources(
-    profile: Optional[str] = None,
-    regions: Optional[list[str]] = None,
-    admin_role_arns: Optional[set[str]] = None,
+    profile: str | None = None,
+    regions: list[str] | None = None,
+    admin_role_arns: set[str] | None = None,
 ) -> dict[str, list[AdminResource]]:
     """
     Enumerate regional resources that use admin execution roles.
@@ -64,7 +64,7 @@ def collect_admin_execution_resources(
 def _collect_ec2_instances(
     session: Any,
     region: str,
-    admin_role_arns: Optional[set[str]],
+    admin_role_arns: set[str] | None,
     result: dict[str, list[AdminResource]],
 ) -> None:
     """Find EC2 instances with IAM instance profiles."""
@@ -116,7 +116,7 @@ def _collect_ec2_instances(
 def _collect_lambda_functions(
     session: Any,
     region: str,
-    admin_role_arns: Optional[set[str]],
+    admin_role_arns: set[str] | None,
     result: dict[str, list[AdminResource]],
 ) -> None:
     """Find Lambda functions with execution roles."""
@@ -148,7 +148,7 @@ def _collect_lambda_functions(
 def _collect_ecs_task_definitions(
     session: Any,
     region: str,
-    admin_role_arns: Optional[set[str]],
+    admin_role_arns: set[str] | None,
     result: dict[str, list[AdminResource]],
 ) -> None:
     """Find ECS task definitions with task roles."""

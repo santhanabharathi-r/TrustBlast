@@ -32,12 +32,18 @@ EXIT_FINDINGS = 3
 _PSEUDO_SEVERITY = {"direct_admin": "CRITICAL", "cross_account_assume_role": "LOW"}
 _DEFAULT_SEVERITY = "MEDIUM"
 
-FORMATS = ("json", "sarif", "csv")
+FORMATS = ("json", "sarif", "csv", "json-ocsf", "json-asff")
+
+#: File extension per format (the two JSON-array dialects keep their own suffix).
+_EXT = {
+    "json": "json", "sarif": "sarif", "csv": "csv",
+    "json-ocsf": "ocsf.json", "json-asff": "asff.json",
+}
 
 
 @lru_cache(maxsize=1)
 def _builtin() -> dict[str, Any]:
-    """pattern_id -> EscalationPattern for the shipped library only (custom ones live in _custom)."""
+    """pattern_id -> EscalationPattern for the shipped library (custom ones live in _custom)."""
     from .patterns import EscalationPattern
 
     return {p.pattern_id: p for p in EscalationPattern.load_yaml()}
@@ -83,11 +89,16 @@ def _lookup(pattern_id: str) -> tuple[str, str, str] | None:
     return _custom.get(pattern_id) or _pattern_meta().get(pattern_id)
 
 
-def severity_of(finding: Finding) -> str:
-    meta = _lookup(finding.pattern_id)
+def severity_for_pattern(pattern_id: str) -> str:
+    """CRITICAL/HIGH/MEDIUM/LOW of a pattern id (MEDIUM for ids that are no longer known)."""
+    meta = _lookup(pattern_id)
     if meta:
         return meta[0].upper()
-    return _PSEUDO_SEVERITY.get(finding.pattern_id, _DEFAULT_SEVERITY)
+    return _PSEUDO_SEVERITY.get(pattern_id, _DEFAULT_SEVERITY)
+
+
+def severity_of(finding: Finding) -> str:
+    return severity_for_pattern(finding.pattern_id)
 
 
 def category_of(finding: Finding) -> str:
@@ -176,11 +187,28 @@ def _identity_name(arn: str) -> str:
     return arn.rsplit("/", 1)[-1] if "/" in arn else arn
 
 
+def _artifact_uri(arn: str, account: str) -> str:
+    """
+    Stand-in file path for an IAM identity, e.g. aws/123456789012/iam/role/Dev.
+
+    GitHub code scanning displays a result only if it has a physical location (file and line), and
+    an IAM identity has no source file. A stable synthetic path per identity gives the alert a home
+    and groups findings by identity.
+    """
+    parts = arn.split(":", 5)
+    acct = account or (parts[4] if len(parts) > 4 else "") or "unknown"
+    if len(parts) < 6:
+        return f"aws/{acct}/iam/identity/{arn}"
+    kind, _, name = parts[5].partition("/")
+    return f"aws/{acct}/iam/{kind}/{name or parts[5]}"
+
+
 def to_sarif(findings: Sequence[Finding]) -> dict[str, Any]:
     """
-    SARIF 2.1.0 log. IAM findings have no source file, so each result is located by a logical
-    location (the identity ARN). `partialFingerprints` carries trustblast's deterministic
-    finding_id so code-scanning tools can track the same finding across runs.
+    SARIF 2.1.0 log. IAM findings have no source file, so each result carries a synthetic
+    physical location (required for GitHub code scanning to display it, see `_artifact_uri`) and a
+    logical location holding the real identity ARN. `partialFingerprints` carries trustblast's
+    deterministic finding_id so code-scanning tools can track the same finding across runs.
     """
     rules: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
@@ -208,13 +236,20 @@ def to_sarif(findings: Sequence[Finding]) -> dict[str, Any]:
             "level": _SARIF_LEVEL[sev],
             "message": {"text": f"{f.title}. Path: {steps}"},
             "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": _artifact_uri(f.analyzed_arn, f.account_id)},
+                    "region": {"startLine": 1},
+                },
                 "logicalLocations": [{
                     "name": _identity_name(f.analyzed_arn),
                     "fullyQualifiedName": f.analyzed_arn,
                     "kind": "member",
                 }],
             }],
-            "partialFingerprints": {"trustBlastFindingId/v1": f.finding_id},
+            "partialFingerprints": {
+                "primaryLocationLineHash": f"{f.finding_id[:16]}:1",
+                "trustBlastFindingId/v1": f.finding_id,
+            },
             "properties": {
                 "severity": sev,
                 "confidence": f.confidence.level.value,
@@ -271,8 +306,13 @@ def write_outputs(
     formats: Sequence[str],
     directory: str | Path = ".",
     filename: str | None = None,
+    region: str = "us-east-1",
 ) -> list[Path]:
-    """Write `result` in each requested format and return the paths written."""
+    """
+    Write `result` in each requested format and return the paths written.
+
+    `region` only matters for json-asff: the Security Hub region the findings will be imported into.
+    """
     unknown = [f for f in formats if f not in FORMATS]
     if unknown:
         raise ValueError(f"unknown output format(s): {', '.join(unknown)}")
@@ -284,12 +324,18 @@ def write_outputs(
     findings = all_findings(result)
     written: list[Path] = []
     for fmt in dict.fromkeys(formats):           # de-duplicate, keep order
-        path = out_dir / f"{stem}.{'sarif' if fmt == 'sarif' else fmt}"
+        path = out_dir / f"{stem}.{_EXT[fmt]}"
         if fmt == "json":
             body = (result.model_dump_json(indent=2) if isinstance(result, FindingSet)
                     else json.dumps(result.to_dict(), indent=2))
         elif fmt == "sarif":
             body = json.dumps(to_sarif(findings), indent=2)
+        elif fmt == "json-asff":
+            from .asff import to_asff
+            body = json.dumps(to_asff(findings, attack_ids_of, severity_of, region), indent=2)
+        elif fmt == "json-ocsf":
+            from .ocsf import to_ocsf
+            body = json.dumps(to_ocsf(findings, attack_ids_of, severity_of), indent=2)
         else:
             body = to_csv(findings)
         path.write_text(body)

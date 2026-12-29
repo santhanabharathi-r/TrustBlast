@@ -7,19 +7,18 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from typing import Any, Optional
-
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any
 
-import boto3
 from botocore.config import Config
-from .awsauth import make_session
 from botocore.exceptions import ClientError
 
 from .audit import AuditTrail
+from .awsauth import make_session
 from .conditions import (
     EvalContext,
     Tri,
@@ -40,7 +39,36 @@ logger = logging.getLogger(__name__)
 _access_denied_apis: list[str] = []
 
 # Module-level audit trail — reset per collect() call.
-_current_audit: Optional[AuditTrail] = None
+_current_audit: AuditTrail | None = None
+
+
+class InvalidIdentityArnError(ValueError):
+    """The ARN is not an IAM role, IAM user or assumed-role session that trustblast can analyze."""
+
+
+class IdentityNotFoundError(LookupError):
+    """The role or user does not exist in the account (or is not in the snapshot)."""
+
+
+_IDENTITY_ARN = re.compile(r"^arn:[a-z-]+:iam::\d{12}:(role|user)/\S+$")
+
+
+def normalize_identity_arn(arn: str) -> str:
+    """
+    Return the IAM role/user ARN to analyze, or raise InvalidIdentityArnError.
+
+    Assumed-role session ARNs are converted to the underlying role ARN. Anything that is not a
+    role or a user (a group, the account root, a service ARN, free text) is rejected instead of
+    being analyzed as an identity with no permissions, which would report "no findings".
+    """
+    arn = _normalize_arn((arn or "").strip())
+    if not _IDENTITY_ARN.match(arn):
+        raise InvalidIdentityArnError(
+            f"{arn!r} is not an IAM role or user ARN. Expected "
+            "arn:aws:iam::<12-digit account>:role/<name> or arn:aws:iam::<account>:user/<name> "
+            "(an assumed-role session ARN is also accepted)."
+        )
+    return arn
 
 
 def _normalize_arn(arn: str) -> str:
@@ -55,7 +83,7 @@ def _normalize_arn(arn: str) -> str:
         if resource.startswith("assumed-role/"):
             role_name = resource.split("/")[1]
             account_id = parts[4]
-            normalized = f"arn:aws:iam::{account_id}:role/{role_name}"
+            normalized = f"arn:{parts[1]}:iam::{account_id}:role/{role_name}"
             logger.info("Normalized assumed-role ARN %s → %s", arn, normalized)
             return normalized
     return arn
@@ -81,6 +109,25 @@ def _parse_arn(arn: str) -> dict[str, str]:
     }
 
 
+def _require_identity_exists(iam: Any, kind: str, name: str, arn: str) -> None:
+    """
+    Raise IdentityNotFoundError if IAM says the role/user does not exist. Without this a typo in the ARN
+    (or the wrong account/profile) analyzes an empty identity and reports "no findings".
+    Any other error (e.g. AccessDenied) is not fatal here: it is recorded by the later calls and
+    shows up as incomplete data.
+    """
+    try:
+        if kind == "user":
+            iam.get_user(UserName=name)
+        else:
+            iam.get_role(RoleName=name)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
+            raise IdentityNotFoundError(
+                f"{arn} does not exist in this account. Check the ARN, the account and the --profile."
+            ) from exc
+
+
 def _paginate(client: Any, method: str, key: str, **kwargs: Any) -> list[Any]:
     """Paginate through all results for a list operation."""
     results = []
@@ -93,7 +140,7 @@ def _paginate(client: Any, method: str, key: str, **kwargs: Any) -> list[Any]:
     return results
 
 
-def _safe_call(fn: Any, *args: Any, resource: str = "", **kwargs: Any) -> Optional[Any]:
+def _safe_call(fn: Any, *args: Any, resource: str = "", **kwargs: Any) -> Any | None:
     """Execute a boto3 call, returning None on ClientError."""
     try:
         result = fn(*args, **kwargs)
@@ -246,11 +293,11 @@ def _apply_deny_filter(
 
 def collect(
     arn: str,
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
-    audit: Optional[AuditTrail] = None,
+    audit: AuditTrail | None = None,
     resource_policies: bool = False,
-) -> tuple["IdentityGraph", list[str]]:
+) -> tuple[IdentityGraph, list[str]]:
     """
     Collect IAM data for the given ARN and return (IdentityGraph, denied_apis).
     Read-only: uses only Describe/List/Get IAM operations.
@@ -268,7 +315,7 @@ def collect(
 
     # Normalize assumed-role session ARNs to IAM role ARNs
     # arn:aws:sts::ACCT:assumed-role/ROLE/SESSION → arn:aws:iam::ACCT:role/ROLE
-    arn = _normalize_arn(arn)
+    arn = normalize_identity_arn(arn)
 
     arn_parts = _parse_arn(arn)
     resource_type = arn_parts.get("resource_type", "")
@@ -277,12 +324,11 @@ def collect(
 
     collected_arns: set[str] = set()
 
+    _require_identity_exists(iam, resource_type, resource_name, arn)
     if resource_type == "user":
         _collect_user(iam, arn, resource_name, account_id, graph)
-    elif resource_type == "role":
-        _collect_role(iam, arn, resource_name, account_id, graph, collected_arns)
     else:
-        logger.warning("Unsupported ARN resource type: %s", resource_type)
+        _collect_role(iam, arn, resource_name, account_id, graph, collected_arns)
 
     # Build AssumeRole chain edges for all collected nodes
     from .patterns import load_builtin_patterns
@@ -515,7 +561,7 @@ def _passrole_service_matches_pattern(
 def _passrole_has_admin_scope(
     node: IdentityNode,
     graph: IdentityGraph,
-    perms: Optional[list[Permission]] = None,
+    perms: list[Permission] | None = None,
 ) -> tuple[bool, list[Permission]]:
     """
     Return (True, matching_perms) if at least one iam:PassRole permission
@@ -526,7 +572,6 @@ def _passrole_has_admin_scope(
     - resource contains * or ?         → wildcard pattern, may cover admin roles
     - resource is a specific role ARN  → check if that role is admin in the graph
     """
-    from .patterns import _action_matches
     matching: list[Permission] = []
 
     for p in (node.effective_permissions if perms is None else perms):
@@ -593,7 +638,7 @@ class _PermView:
 
 def _usable_permissions(
     node: IdentityNode,
-    eval_context: Optional[EvalContext] = None,
+    eval_context: EvalContext | None = None,
 ) -> tuple[list[Permission], dict[int, _PermView]]:
     """
     Evaluate each permission's own Condition and any recorded conditional Denies.
@@ -648,7 +693,7 @@ def _usable_permissions(
 def _build_escalation_edges(
     graph: IdentityGraph,
     patterns: list[EscalationPattern],
-    eval_context: Optional[EvalContext] = None,
+    eval_context: EvalContext | None = None,
 ) -> None:
     """
     For each non-terminal node in the graph, check all patterns.
@@ -670,14 +715,12 @@ def _build_escalation_edges(
             # Fix 3: For passrole_* patterns, validate resource scope before matching
             is_passrole_pattern = pattern.pattern_id.startswith("passrole_")
             passrole_wildcard_only = False
-            primary_evidence: list[Permission] = []
 
             if is_passrole_pattern:
                 has_scope, scope_perms = _passrole_has_admin_scope(node, graph, usable_perms)
                 if not has_scope:
                     # PassRole is scoped to specific non-admin roles — skip
                     continue
-                primary_evidence = scope_perms
                 # Check if all PassRole matches are wildcard patterns (not literal * or specific admin)
                 passrole_wildcard_only = all(
                     p.resource != "*" and ("*" in p.resource or "?" in p.resource)
@@ -716,7 +759,7 @@ def _build_escalation_edges(
                 continue
 
             # Fix 1d: Find the actual permissions that satisfied the pattern requirements
-            matching_perms: list[dict] = []
+            matching_perms: list[dict[str, Any]] = []
             matching_objs: list[Permission] = []
             for step in pattern.steps:
                 for req in step.requirements:
@@ -786,7 +829,7 @@ def _build_escalation_edges(
             )
 
 
-def _list_all_roles(iam: Any) -> list[dict]:
+def _list_all_roles(iam: Any) -> list[dict[str, Any]]:
     """Paginate through all IAM roles in the account. Returns list of Role dicts."""
     results = []
     paginator = iam.get_paginator("list_roles")
@@ -798,7 +841,7 @@ def _list_all_roles(iam: Any) -> list[dict]:
     return results
 
 
-def _list_all_users(iam: Any) -> list[dict]:
+def _list_all_users(iam: Any) -> list[dict[str, Any]]:
     """Paginate through all IAM users in the account. Returns list of User dicts."""
     results = []
     paginator = iam.get_paginator("list_users")
@@ -840,7 +883,7 @@ def _trust_policy_decision(
     trust_doc: dict[str, Any],
     source_arn: str,
     source_account_id: str,
-    eval_context: Optional[EvalContext] = None,
+    eval_context: EvalContext | None = None,
     source_node_type: str = "",
 ) -> tuple[bool, list[str]]:
     """
@@ -859,7 +902,7 @@ def _trust_policy_decision(
         source_arn, source_node_type, source_account_id,
         extra=get_default_context().merged(eval_context),
     )
-    best: Optional[list[str]] = None
+    best: list[str] | None = None
     for stmt in trust_doc.get("Statement", []):
         if stmt.get("Effect") != "Allow":
             continue
@@ -936,7 +979,7 @@ def _add_trust_only_assume_edges(
     graph: IdentityGraph,
     account_id: str,
     collected_arns: set[str],
-    roles: Optional[list[dict]] = None,
+    roles: list[dict[str, Any]] | None = None,
     max_rounds: int = 10,
 ) -> None:
     """
@@ -1158,7 +1201,7 @@ def _add_assume_role_edge(
     source_id: str,
     target_id: str,
     confidence: float = 0.85,
-    conditions: Optional[list[str]] = None,
+    conditions: list[str] | None = None,
 ) -> None:
     """Add an ASSUME_ROLE edge if not already present."""
     edge_id = f"{source_id}->{target_id}:assume_role"
@@ -1274,7 +1317,7 @@ def _apply_permission_boundary(
     return filtered
 
 
-def _enrich_user_credentials(iam: Any, user_name: str) -> dict:
+def _enrich_user_credentials(iam: Any, user_name: str) -> dict[str, Any]:
     """
     Collect credential metadata for an IAM user.
     Returns dict with: has_active_access_key, access_key_count, access_key_last_used,
@@ -1366,7 +1409,7 @@ def _collect_user(
                 source_api="iam:GetUserPolicy",
                 policy_type="identity_inline",
                 policy_version_id="",
-                retrieved_at=datetime.now(timezone.utc).isoformat(),
+                retrieved_at=datetime.now(UTC).isoformat(),
             )
             perms.extend(allows)
             deny_perms.extend(denies)
@@ -1383,7 +1426,7 @@ def _collect_user(
         deny_perms.extend(pol_denies)
 
     # Get permission boundary and evaluate it; also grab password_last_used
-    boundary_arn: Optional[str] = None
+    boundary_arn: str | None = None
     boundary_evaluated = False
     password_last_used = ""
     resp = _safe_call(iam.get_user, UserName=user_name)
@@ -1446,7 +1489,7 @@ def _collect_user(
         graph.add_edge(edge)
 
 
-def _is_service_role(trust_doc: dict) -> bool:
+def _is_service_role(trust_doc: dict[str, Any]) -> bool:
     """
     Returns True if ALL principals in the trust policy are AWS service principals
     (*.amazonaws.com or *.amazon.com). Such roles can only be assumed by AWS services,
@@ -1504,7 +1547,7 @@ def _collect_role(
     role_name: str,
     account_id: str,
     graph: IdentityGraph,
-    collected_arns: Optional[set[str]] = None,
+    collected_arns: set[str] | None = None,
 ) -> None:
     """Collect IAM role and its policies."""
     if collected_arns is None:
@@ -1531,7 +1574,7 @@ def _collect_role(
                 source_api="iam:GetRolePolicy",
                 policy_type="identity_inline",
                 policy_version_id="",
-                retrieved_at=datetime.now(timezone.utc).isoformat(),
+                retrieved_at=datetime.now(UTC).isoformat(),
             )
             perms.extend(allows)
             deny_perms.extend(denies)
@@ -1548,9 +1591,9 @@ def _collect_role(
         deny_perms.extend(pol_denies)
 
     # Trust policy + permission boundary
-    boundary_arn: Optional[str] = None
+    boundary_arn: str | None = None
     boundary_evaluated = False
-    trust_doc: Optional[dict] = None
+    trust_doc: dict[str, Any] | None = None
     resp = _safe_call(iam.get_role, RoleName=role_name)
     if resp:
         role_data = resp.get("Role", {})
@@ -1616,7 +1659,7 @@ def _collect_group(
                 source_api="iam:GetGroupPolicy",
                 policy_type="identity_inline",
                 policy_version_id="",
-                retrieved_at=datetime.now(timezone.utc).isoformat(),
+                retrieved_at=datetime.now(UTC).isoformat(),
             )
             perms.extend(allows)
             deny_perms.extend(denies)
@@ -1683,7 +1726,7 @@ def _collect_managed_policy(
         source_api="iam:GetPolicyVersion",
         policy_type="identity_managed",
         policy_version_id=version_id,
-        retrieved_at=datetime.now(timezone.utc).isoformat(),
+        retrieved_at=datetime.now(UTC).isoformat(),
     )
 
     # Add a MANAGED_POLICY node to the graph if not already present
@@ -1704,7 +1747,7 @@ def _collect_managed_policy(
 
 def _apply_resource_policy_grants(
     graph: IdentityGraph,
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
 ) -> None:
     """
@@ -1712,8 +1755,8 @@ def _apply_resource_policy_grants(
     matching nodes in the graph. Called when resource_policies=True.
     """
     try:
-        from .resource_policy_collector import collect_resource_policy_grants
         from .graph import ADMIN_TERMINAL_ID
+        from .resource_policy_collector import collect_resource_policy_grants
 
         target_arns = {
             nid for nid in graph.node_ids()
@@ -1738,13 +1781,13 @@ def _apply_resource_policy_grants(
 
 
 def collect_account(
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
-    audit: Optional[AuditTrail] = None,
-    progress_callback: Optional[Any] = None,
+    audit: AuditTrail | None = None,
+    progress_callback: Any | None = None,
     resource_policies: bool = False,
     workers: int = 6,
-) -> tuple["IdentityGraph", list[str]]:
+) -> tuple[IdentityGraph, list[str]]:
     """
     Collect ALL IAM roles and users in the account into a single IdentityGraph.
     This is the account-wide analysis mode.

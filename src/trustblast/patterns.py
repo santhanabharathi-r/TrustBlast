@@ -16,7 +16,6 @@ import yaml
 
 from .domain import Permission
 
-
 # Packaged inside the wheel so it works after `pip install`, not just from a checkout.
 BUILTIN_PATTERNS_PATH = Path(__file__).parent / "data" / "builtin.yaml"
 
@@ -82,7 +81,7 @@ class EscalationPattern:
         return all(step.is_satisfied_by(perms) for step in self.steps)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "EscalationPattern":
+    def from_dict(cls, data: dict[str, Any]) -> EscalationPattern:
         steps = []
         for s in data.get("steps", []):
             reqs = tuple(
@@ -113,7 +112,7 @@ class EscalationPattern:
         )
 
     @classmethod
-    def load_yaml(cls, path: Path | None = None) -> list["EscalationPattern"]:
+    def load_yaml(cls, path: Path | None = None) -> list[EscalationPattern]:
         global PATTERN_FILE_VERSION
         target = path or BUILTIN_PATTERNS_PATH
         with open(target) as f:

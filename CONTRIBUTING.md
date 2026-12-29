@@ -15,4 +15,4 @@ Patterns are data in `src/trustblast/data/builtin.yaml`. Every pattern PR must i
 No real account IDs, ARNs, or scan output in fixtures or issues. Use `--anonymize`.
 
 ## Style
-`ruff check` and `mypy` are advisory in CI today; new code should be clean under both.
+`ruff check src tests benchmarks scripts` and `mypy src` (strict) must pass; CI fails otherwise.

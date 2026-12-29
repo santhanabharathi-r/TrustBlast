@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
-from trustblast.collector import _is_service_role
-from trustblast.graph import IdentityGraph, IdentityNode, PermissionEdge, ADMIN_TERMINAL_ID
-from trustblast.domain import NodeType, EdgeType, ConfidenceLevelEnum, Permission
 from trustblast.analyzer import analyze_graph
+from trustblast.collector import _is_service_role
+from trustblast.domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission
+from trustblast.graph import ADMIN_TERMINAL_ID, IdentityGraph, IdentityNode, PermissionEdge
 
 
 def _lambda_trust() -> dict:

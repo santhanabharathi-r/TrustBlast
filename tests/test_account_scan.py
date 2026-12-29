@@ -9,12 +9,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-from trustblast.analyzer import AccountScanResult, IdentityResult, scan_account
-from trustblast.collector import _list_all_roles, _list_all_users
-from trustblast.domain import ConfidenceLevelEnum, NodeType, Permission
-from trustblast.graph import IdentityGraph, IdentityNode, PermissionEdge, ADMIN_TERMINAL_ID
+from trustblast.analyzer import AccountScanResult, scan_account
+from trustblast.domain import NodeType, Permission
+from trustblast.graph import IdentityGraph, IdentityNode
 from trustblast.patterns import load_builtin_patterns
 
 ACCOUNT = "123456789012"
@@ -71,7 +68,6 @@ def make_policy_node(policy_name: str) -> IdentityNode:
 def test_scan_empty_graph():
     """An account with no user/role nodes yields empty results."""
     graph = IdentityGraph()
-    patterns = load_builtin_patterns()
 
     with patch("trustblast.collector.collect_account") as mock_collect:
         mock_collect.return_value = (graph, [])
@@ -114,7 +110,6 @@ def test_scan_single_admin_role():
 def test_scan_multiple_roles_ranked():
     """Multiple roles are ranked by highest_confidence descending."""
     graph = IdentityGraph()
-    patterns = load_builtin_patterns()
 
     # AdminRole: direct admin — highest confidence
     admin_perm = Permission(action="*", resource="*", conditions={}, source="admin-policy")
@@ -186,8 +181,8 @@ def test_wildcard_assume_role_collects_target():
     A role with sts:AssumeRole on '*' should collect target roles whose
     trust policy allows the source to assume them.
     """
-    from trustblast.collector import _collect_assume_role_targets, _list_all_roles
-    from trustblast.graph import IdentityGraph, IdentityNode, PermissionEdge
+    from trustblast.collector import _collect_assume_role_targets
+    from trustblast.graph import IdentityGraph, IdentityNode
 
     source_arn = f"arn:aws:iam::{ACCOUNT}:role/SourceRole"
     target_arn = f"arn:aws:iam::{ACCOUNT}:role/TargetRole"
@@ -253,7 +248,6 @@ def test_wildcard_assume_role_collects_target():
     }
 
     collected_arns: set[str] = {source_arn}
-    from trustblast.patterns import load_builtin_patterns
     patterns = load_builtin_patterns()
 
     _collect_assume_role_targets(iam_mock, graph, ACCOUNT, collected_arns, patterns)

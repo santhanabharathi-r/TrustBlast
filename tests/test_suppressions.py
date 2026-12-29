@@ -4,14 +4,9 @@ Tests for trustblast.suppressions — finding suppression management.
 
 from __future__ import annotations
 
-import json
-import time
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
-
-from trustblast.suppressions import Suppression, SuppressionStore
 from trustblast.domain import (
     AssumptionCategory,
     ConfidenceLevelEnum,
@@ -27,7 +22,7 @@ from trustblast.findings import (
     PolicyStatementRef,
     RemediationStep,
 )
-
+from trustblast.suppressions import SuppressionStore
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -151,7 +146,7 @@ def test_expired_suppression_not_active(tmp_path: Path):
     """An expired suppression is not active but is returned so caller can warn."""
     store = SuppressionStore(path=tmp_path / "suppressions.json")
     finding_id = "expired_test_id_" + "0" * 47
-    past_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    past_date = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     store.add(finding_id, reason="expired", expires_at=past_date)
 
     is_active, sup = store.is_suppressed(finding_id)

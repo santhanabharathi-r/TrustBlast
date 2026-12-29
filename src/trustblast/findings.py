@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, field_validator, model_validator
 
@@ -47,7 +47,7 @@ class AttackStep(BaseModel, frozen=True):
     action:              str           # e.g. "iam:PassRole"
     target_arn:          str
     grants_new_identity: bool
-    new_identity_arn:    Optional[str] = None
+    new_identity_arn:    str | None = None
     policy_ref:          PolicyStatementRef
     requires_conditions: list[str]     # unevaluated condition keys
     step_confidence:     float         # 0.0-1.0
@@ -65,10 +65,10 @@ class AttackStep(BaseModel, frozen=True):
                     f"step_confidence {score}; expected {derived!r}"
                 )
             return derived
-        return v
+        return ConfidenceLevelEnum(v)
 
     @model_validator(mode="after")
-    def validate_identity_chain(self) -> "AttackStep":
+    def validate_identity_chain(self) -> AttackStep:
         if self.grants_new_identity and self.new_identity_arn is None:
             raise ValueError("new_identity_arn required when grants_new_identity=True")
         if not self.grants_new_identity and self.new_identity_arn is not None:
@@ -86,7 +86,7 @@ class ConfidenceAssessment(BaseModel, frozen=True):
     step_confidence_floor:     float   # min(step.step_confidence) across path
 
     @model_validator(mode="after")
-    def validate_consistency(self) -> "ConfidenceAssessment":
+    def validate_consistency(self) -> ConfidenceAssessment:
         expected = ConfidenceLevelEnum.from_score(self.score)
         if self.level != expected:
             raise ValueError(
@@ -137,7 +137,7 @@ class Finding(BaseModel, frozen=True):
     missing_data:   list[str] = []
 
     @model_validator(mode="after")
-    def validate_consistency(self) -> "Finding":
+    def validate_consistency(self) -> Finding:
         if self.path_length != len(self.attack_path):
             raise ValueError(
                 f"path_length={self.path_length} != len(attack_path)={len(self.attack_path)}"
@@ -208,7 +208,7 @@ class Finding(BaseModel, frozen=True):
         narrative: str = "",
         data_complete: bool = True,
         missing_data: list[str] | None = None,
-    ) -> "Finding":
+    ) -> Finding:
         return cls(
             finding_id=cls._compute_id(analyzed_arn, finding_type, attack_path, pattern_id),
             finding_type=finding_type,
@@ -243,7 +243,7 @@ class FindingSet(BaseModel, frozen=True):
     scan_complete:        bool = True      # False when incomplete_apis is non-empty
     pattern_file_version: str = ""         # Version of the pattern file used
     # Identity metadata — always populated, shown even when findings=0
-    identity_metadata:    dict = {}        # node_type, user credentials, service_role, etc.
+    identity_metadata:    dict[str, Any] = {}        # node_type, user credentials, service_role, etc.
     # SCP auto-collection notes — populated when org_collector is used
     scp_collection_notes: list[str] = []
     # Blast radius score — populated by analyzer after findings are assembled
@@ -254,7 +254,7 @@ class FindingSet(BaseModel, frozen=True):
     suppressed_findings_count: int   = 0
 
     @model_validator(mode="after")
-    def populate_derived(self) -> "FindingSet":
+    def populate_derived(self) -> FindingSet:
         high = [
             f for f in self.findings
             if f.confidence.level in (ConfidenceLevelEnum.HIGH, ConfidenceLevelEnum.MEDIUM)

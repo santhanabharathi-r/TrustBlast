@@ -8,33 +8,33 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import click
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich.text import Text
 
 from . import __version__
 from .analyzer import analyze, analyze_graph, scan_account
+from .collector import IdentityNotFoundError, InvalidIdentityArnError, normalize_identity_arn
 from .export import (
     EXIT_FINDINGS,
     FORMATS,
     SEVERITIES,
     all_findings,
     breaches_threshold,
-    filter_account_scan,
     clear_custom_patterns,
+    filter_account_scan,
     filter_finding_set,
     register_patterns,
     write_outputs,
 )
 from .findings import FindingSet
 from .patterns import load_builtin_patterns
-from .snapshot import load_snapshot, save_snapshot as _save_snapshot
+from .snapshot import load_snapshot
 
 console = Console()
 
@@ -74,27 +74,13 @@ def _resolve_arn(profile: str | None, region: str) -> str:
     sts = session.client("sts")
     resp = sts.get_caller_identity()
     arn = resp["Arn"]
-    return _normalize_arn(arn)
+    return normalize_identity_arn(arn)
 
 
-def _normalize_arn(arn: str) -> str:
-    """
-    Convert assumed-role session ARNs to IAM role ARNs.
-    All other ARN types returned unchanged.
-    """
-    # arn:aws:sts::ACCT:assumed-role/ROLE_NAME/SESSION_NAME
-    parts = arn.split(":")
-    if len(parts) >= 6 and parts[2] == "sts":
-        resource = parts[5]
-        if resource.startswith("assumed-role/"):
-            segments = resource.split("/")
-            role_name = segments[1]         # index 0 = "assumed-role"
-            account_id = parts[4]
-            return f"arn:aws:iam::{account_id}:role/{role_name}"
-    return arn
+F = TypeVar("F", bound=Callable[..., Any])
 
 
-def _context_option(f):  # type: ignore[no-untyped-def]
+def _context_option(f: F) -> F:
     return click.option(
         "--context", "context_items", multiple=True, metavar="KEY=VALUE",
         help="Assume an attacker/request context for IAM condition evaluation, e.g. "
@@ -115,7 +101,13 @@ def _progress_bar() -> Iterator[Callable[[int, int, str], None] | None]:
     if not err.is_terminal:
         yield None
         return
-    from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeRemainingColumn
+    from rich.progress import (
+        BarColumn,
+        MofNCompleteColumn,
+        Progress,
+        TextColumn,
+        TimeRemainingColumn,
+    )
 
     with Progress(
         TextColumn("[cyan]Collecting identities[/cyan]"), BarColumn(), MofNCompleteColumn(),
@@ -130,7 +122,7 @@ def _progress_bar() -> Iterator[Callable[[int, int, str], None] | None]:
         yield callback
 
 
-def _auth_options(f):  # type: ignore[no-untyped-def]
+def _auth_options(f: F) -> F:
     """Role-assumption options shared by analyze and scan-account."""
     opts = [
         click.option(
@@ -161,16 +153,16 @@ def _auth_options(f):  # type: ignore[no-untyped-def]
     return f
 
 
-def _pattern_options(f):  # type: ignore[no-untyped-def]
+def _pattern_options(f: F) -> F:
     return click.option(
         "--custom-patterns", "custom_patterns", multiple=True, type=click.Path(),
         metavar="PATH",
         help="Extra escalation patterns: a YAML file or a directory of .yaml/.yml files in the same "
-             "format as the built-in set (see 'Adding Custom Patterns' in the README). Repeatable.",
+             "format as the built-in set (see docs/patterns.md). Repeatable.",
     )(f)
 
 
-def _apply_custom_patterns(paths: Sequence[str]) -> None:
+def _apply_custom_patterns(paths: tuple[str, ...] | list[str]) -> None:
     """Load --custom-patterns and register them for detection and for severity lookups."""
     from .patterns import PatternFileError, load_custom_patterns, set_extra_patterns
 
@@ -213,14 +205,15 @@ def _apply_auth(kw: dict[str, Any]) -> None:
         console.print(f"[dim]Assuming role {cfg.role_arn} (session {cfg.session_name})[/dim]")
 
 
-def _report_options(f):  # type: ignore[no-untyped-def]
+def _report_options(f: F) -> F:
     """Shared output, filter and exit-code options for analyze and scan-account."""
     opts = [
         click.option(
             "--output-formats", "-M", "output_formats", multiple=True,
             type=click.Choice(FORMATS), metavar="FORMAT",
             help=f"Also write results to files in this format; repeatable. One of: "
-                 f"{', '.join(FORMATS)}. sarif loads into GitHub code scanning.",
+                 f"{', '.join(FORMATS)}. sarif loads into GitHub code scanning, json-asff into "
+                 f"AWS Security Hub, json-ocsf into OCSF tools such as Amazon Security Lake.",
         ),
         click.option(
             "--output-directory", default=".", show_default=True, type=click.Path(),
@@ -304,13 +297,13 @@ def _apply_filters(result: Any, kw: dict[str, Any]) -> Any:
     return filter_account_scan(result, **flt)
 
 
-def _finish(result: Any, kw: dict[str, Any]) -> None:
+def _finish(result: Any, kw: dict[str, Any], region: str = "us-east-1") -> None:
     """Write --output-formats files, then exit with EXIT_FINDINGS if --fail-on is breached."""
     if kw.get("output_formats"):
         try:
             paths = write_outputs(
                 result, kw["output_formats"], kw.get("output_directory") or ".",
-                kw.get("output_filename"),
+                kw.get("output_filename"), region=region,
             )
         except OSError as exc:
             console.print(f"[bold red]Error writing output:[/] {exc}")
@@ -456,10 +449,24 @@ def analyze_cmd(
             graph, meta = load_snapshot(from_snapshot)
             replay_arn = arn or meta["analyzed_arn"]
             if not replay_arn:
-                console.print("[bold red]Error:[/] --from-snapshot requires an ARN or the snapshot must contain one.")
-                sys.exit(1)
-            console.print(f"[dim]Replaying snapshot captured at {meta['captured_at']} for {replay_arn}[/dim]")
-            finding_set = analyze_graph(arn=replay_arn, graph=graph, max_hops=max_hops, min_confidence=min_confidence, show_suppressed=show_suppressed)
+                console.print(
+                    "[bold red]Error:[/] --from-snapshot requires an ARN or the snapshot must "
+                    "contain one."
+                )
+                sys.exit(2)
+            console.print(
+                f"[dim]Replaying snapshot captured at {meta['captured_at']} for {replay_arn}[/dim]"
+            )
+            finding_set = analyze_graph(
+                arn=replay_arn, graph=graph, max_hops=max_hops, min_confidence=min_confidence,
+                show_suppressed=show_suppressed, scp_file=scp_file,
+            )
+        except InvalidIdentityArnError as exc:
+            console.print(f"[bold red]Error:[/] {exc}")
+            sys.exit(2)
+        except IdentityNotFoundError as exc:
+            console.print(f"[bold red]Error:[/] {exc}")
+            sys.exit(1)
         except Exception as exc:
             console.print(f"[bold red]Error loading snapshot:[/] {exc}")
             sys.exit(1)
@@ -472,38 +479,22 @@ def analyze_cmd(
                 sys.exit(1)
         console.print(f"[dim]Using caller identity: {arn}[/dim]")
         try:
+            finding_set = analyze(
+                arn=arn, region=region, profile=profile,
+                max_hops=max_hops, min_confidence=min_confidence,
+                audit_file=audit_file,
+                scp_file=scp_file,
+                regions=parsed_regions,
+                resource_policies=resource_policies,
+                auto_collect_scps=not no_auto_scp,
+                show_suppressed=show_suppressed,
+                snapshot_file=save_snapshot,
+            )
             if save_snapshot:
-                # Collect graph separately so we can save it before analysis
-                from .collector import collect
-                from .audit import AuditTrail
-                from datetime import datetime, timezone
-                audit = AuditTrail(
-                    run_id="snapshot-run",
-                    started_at=datetime.now(timezone.utc).isoformat(),
-                ) if audit_file else None
-                graph, denied_apis = collect(arn, profile=profile, region=region, audit=audit)
-                account_id = arn.split(":")[4] if ":" in arn else ""
-                _save_snapshot(graph, arn, account_id, save_snapshot)
                 console.print(f"[dim]Snapshot saved to {save_snapshot}[/dim]")
-                if audit and audit_file:
-                    audit.save(audit_file)
-                    console.print(f"[dim]Audit trail written to {audit_file}[/dim]")
-                finding_set = analyze_graph(
-                    arn=arn, graph=graph,
-                    max_hops=max_hops, min_confidence=min_confidence,
-                    show_suppressed=show_suppressed,
-                )
-            else:
-                finding_set = analyze(
-                    arn=arn, region=region, profile=profile,
-                    max_hops=max_hops, min_confidence=min_confidence,
-                    audit_file=audit_file,
-                    scp_file=scp_file,
-                    regions=parsed_regions,
-                    resource_policies=resource_policies,
-                    auto_collect_scps=not no_auto_scp,
-                    show_suppressed=show_suppressed,
-                )
+        except InvalidIdentityArnError as exc:
+            console.print(f"[bold red]Error:[/] {exc}")
+            sys.exit(2)
         except Exception as exc:
             console.print(f"[bold red]Error:[/] {exc}")
             sys.exit(1)
@@ -523,10 +514,10 @@ def analyze_cmd(
             Path(output_file).write_text(finding_set.model_dump_json(indent=2))
             console.print(f"[dim]JSON also written to {output_file}[/dim]")
 
-    _finish(finding_set, report_kw)
+    _finish(finding_set, report_kw, region)
 
 
-def _render_permission_summary(meta: dict) -> None:
+def _render_permission_summary(meta: dict[str, Any]) -> None:
     """Render the effective permissions summary panel."""
     summary = meta.get("permission_summary")
     if not summary:
@@ -623,20 +614,23 @@ def _render_terminal(fs: FindingSet) -> None:
 
             # Risk context
             if meta.get("has_active_access_key") and not meta.get("mfa_enabled"):
-                meta_lines.append("[bold yellow]⚠ Risk:[/bold yellow] Active key with no MFA — credential compromise immediately exploitable")
+                meta_lines.append("[bold yellow]⚠ Risk:[/bold yellow] Active key with no MFA — "
+                                  "credential compromise immediately exploitable")
             if not meta.get("has_active_access_key") and not meta.get("has_login_profile"):
                 meta_lines.append("[dim]ℹ  No active credentials — escalation requires re-enabling access first[/dim]")
 
         elif node_type == "role":
             if meta.get("is_service_role"):
-                meta_lines.append("[bold yellow]Service role:[/bold yellow] YES — trust policy restricted to AWS service principals only")
+                meta_lines.append("[bold yellow]Service role:[/bold yellow] YES — trust policy restricted "
+                                  "to AWS service principals only")
                 meta_lines.append("[dim]  Attacker must compromise the AWS service before assuming this role[/dim]")
             else:
                 meta_lines.append("[bold]Service role:[/bold] NO — can be assumed by IAM principals directly")
             boundary = meta.get("permission_boundary", "")
             if boundary:
                 evaluated = meta.get("boundary_evaluated", False)
-                meta_lines.append(f"[bold]Permission boundary:[/bold] {boundary.split('/')[-1]} ({'evaluated' if evaluated else 'NOT evaluated'})")
+                state = "evaluated" if evaluated else "NOT evaluated"
+                meta_lines.append(f"[bold]Permission boundary:[/bold] {boundary.split('/')[-1]} ({state})")
 
         console.print(Panel(
             "\n".join(meta_lines),
@@ -660,16 +654,11 @@ def _render_terminal(fs: FindingSet) -> None:
             skip_note = next((n for n in scp_notes if "skipped" in n), "")
             if skip_note:
                 console.print(
-                    f"[dim]SCPs not evaluated (no Org access) — "
-                    f"pass --scp-file to improve confidence[/dim]"
+                    "[dim]SCPs not evaluated (no Org access) — "
+                    "pass --scp-file to improve confidence[/dim]"
                 )
 
     # Summary
-    highest = "NONE"
-    if fs.has_high_confidence:
-        highest = "HIGH/MEDIUM"
-    elif fs.total_findings > 0:
-        highest = "LOW/THEORETICAL"
 
     # Blast radius display
     br_score = fs.blast_radius_score
@@ -710,7 +699,8 @@ def _render_terminal(fs: FindingSet) -> None:
     if br_score >= 4.0 and fs.blast_radius_factors:
         factor_lines = list(fs.blast_radius_factors)
         factor_lines.append("─" * 50)
-        factor_lines.append(f"Final score: {br_score} / 10  [{level_colors.get(br_level, 'white')}]{br_level}[/{level_colors.get(br_level, 'white')}]")
+        lvl_style = level_colors.get(br_level, "white")
+        factor_lines.append(f"Final score: {br_score} / 10  [{lvl_style}]{br_level}[/{lvl_style}]")
         console.print(Panel(
             "\n".join(factor_lines),
             title="[bold]Score Breakdown[/bold]",
@@ -971,12 +961,117 @@ def scan_account_cmd(
             Path(output_file).write_text(_json.dumps(result.to_dict(), indent=2))
             console.print(f"[dim]JSON also written to {output_file}[/dim]")
 
-    _finish(result, report_kw)
+    _finish(result, report_kw, region)
 
 
-def _render_account_scan_terminal(result: "AccountScanResult", top_n: int = 10) -> None:
+@main.command("scan-org")
+@click.option("--region", "-r", default="us-east-1", show_default=True, help="AWS region for API calls")
+@click.option("--profile", "-p", default=None,
+              help="AWS CLI profile for the management account (or a delegated administrator)")
+@click.option("--member-role", default="OrganizationAccountAccessRole", show_default=True, metavar="ROLE_NAME",
+              help="Name of the role to assume in each member account. It needs read access to IAM "
+                   "(for example SecurityAudit plus iam:Get*/List*).")
+@click.option("--external-id", default=None, help="External ID for --member-role.")
+@click.option("--role-session-name", default="trustblast", show_default=True,
+              help="Session name for the assumed roles (shows up in CloudTrail).")
+@click.option("--session-duration", default=3600, show_default=True, type=click.IntRange(900, 43200),
+              help="Seconds each assumed-role session lasts.")
+@click.option("--accounts", "accounts", multiple=True, metavar="ACCOUNT_ID",
+              help="Scan only these accounts; repeatable.")
+@click.option("--exclude-accounts", multiple=True, metavar="ACCOUNT_ID", help="Skip these accounts; repeatable.")
+@click.option("--skip-management", is_flag=True, default=False, help="Do not scan the management account.")
+@click.option("--allow-partial", is_flag=True, default=False,
+              help="Exit 0 even if some accounts could not be scanned (by default that exits 1).")
+@click.option("--no-auto-scp", is_flag=True, default=False,
+              help="Do not read the organization's SCPs for each account.")
+@click.option("--output", "-o", type=click.Choice(["terminal", "json"]), default="terminal", show_default=True)
+@click.option("--output-file", type=click.Path(), default=None)
+@click.option("--top-n", default=10, show_default=True, help="Show the top N highest-risk identities")
+@click.option("--max-hops", default=5, show_default=True)
+@click.option("--min-confidence", default=0.1, show_default=True)
+@click.option("--workers", default=6, show_default=True, type=click.IntRange(1, 32),
+              help="Identities collected in parallel inside each account.")
+@click.option("--regions", default=None, help="Comma-separated regions for resource validation.")
+@click.option("--resource-policies/--no-resource-policies", default=True,
+              help="Collect resource-based policies as additional permission sources.")
+@_context_option
+@_pattern_options
+@_report_options
+def scan_org_cmd(
+    region: str, profile: str | None, member_role: str, external_id: str | None,
+    role_session_name: str, session_duration: int, accounts: tuple[str, ...],
+    exclude_accounts: tuple[str, ...], skip_management: bool, allow_partial: bool, no_auto_scp: bool,
+    output: str, output_file: str | None, top_n: int, max_hops: int, min_confidence: float,
+    workers: int, regions: str | None, resource_policies: bool, context_items: tuple[str, ...],
+    **report_kw: Any,
+) -> None:
+    """Scan every account of an AWS Organization (run with management-account credentials)."""
+    from .orgscan import scan_org
+
+    _apply_context(context_items)
+    _apply_custom_patterns(report_kw.get("custom_patterns") or ())
+    _apply_suppression_rules(report_kw)
+    parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
+
+    def announce(i: int, n: int, account_id: str, name: str) -> None:
+        console.print(f"[dim]({i}/{n}) scanning {account_id} {name}[/dim]")
+
+    try:
+        org = scan_org(
+            profile=profile, region=region, member_role=member_role, external_id=external_id,
+            session_name=role_session_name, duration=session_duration, accounts=accounts,
+            exclude_accounts=exclude_accounts, include_management=not skip_management,
+            auto_collect_scps=not no_auto_scp, on_account=announce,
+            max_hops=max_hops, min_confidence=min_confidence, regions=parsed_regions,
+            resource_policies=resource_policies, workers=workers,
+        )
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    except Exception as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(1)
+
+    merged = _apply_filters(org.merged(), report_kw)
+    payload = org.to_dict()
+
+    if output == "json":
+        import json as _json
+        out = _json.dumps(payload, indent=2)
+        if output_file:
+            Path(output_file).write_text(out)
+            console.print(f"[green]Results written to {output_file}[/]")
+        else:
+            click.echo(out)
+    else:
+        s = payload["summary"]
+        console.print(Panel(
+            f"[bold cyan]trustblast Organization Scan[/bold cyan]\n"
+            f"Management account: {org.management_account_id}\n"
+            f"Accounts: {s['accounts_scanned']} scanned, {s['accounts_failed']} failed, "
+            f"{s['accounts_skipped']} skipped, {s['accounts_incomplete']} with incomplete data\n"
+            f"Identities: {s['identities_analyzed']} analyzed, {s['identities_with_findings']} with findings",
+            title="[bold]Organization Scan[/bold]", border_style="cyan",
+        ))
+        _render_account_scan_terminal(merged, top_n=top_n)
+        if output_file:
+            import json as _json
+            Path(output_file).write_text(_json.dumps(payload, indent=2))
+            console.print(f"[dim]JSON also written to {output_file}[/dim]")
+    if org.failures:
+        console.print(f"[bold red]{len(org.failures)} account(s) could NOT be scanned (not clean):[/]")
+        for f in org.failures:
+            console.print(f"  {f['account_id']} {f['name']}: {f['error']}")
+    if org.incomplete_accounts:
+        console.print(f"[yellow]Incomplete data (some APIs denied) in: {', '.join(org.incomplete_accounts)}[/yellow]")
+
+    _finish(merged, report_kw, region)            # exits 3 if --fail-on is breached
+    if org.failures and not allow_partial:
+        sys.exit(1)
+
+
+def _render_account_scan_terminal(result: Any, top_n: int = 10) -> None:
     """Rich terminal renderer for an AccountScanResult."""
-    from .analyzer import AccountScanResult
 
     console.print(Panel(
         f"[bold cyan]trustblast Account-Wide Scan[/bold cyan]\n"
@@ -1016,19 +1111,17 @@ def _render_account_scan_terminal(result: "AccountScanResult", top_n: int = 10) 
     table.add_column("Findings", justify="right")
     table.add_column("Patterns Found")
 
-    conf_color = lambda s: (
-        "red" if s >= 0.85 else
-        "yellow" if s >= 0.50 else
-        "blue" if s >= 0.20 else "dim"
-    )
+    def conf_color(s: float) -> str:
+        return "red" if s >= 0.85 else "yellow" if s >= 0.50 else "blue" if s >= 0.20 else "dim"
 
-    level_color = lambda lv: {
-        "CRITICAL": "bold red",
-        "HIGH": "red",
-        "MEDIUM": "yellow",
-        "LOW": "blue",
-        "MINIMAL": "dim green",
-    }.get(lv, "white")
+    def level_color(lv: str) -> str:
+        return {
+            "CRITICAL": "bold red",
+            "HIGH": "red",
+            "MEDIUM": "yellow",
+            "LOW": "blue",
+            "MINIMAL": "dim green",
+        }.get(lv, "white")
 
     for i, r in enumerate(top_results, start=1):
         patterns_found = ", ".join(
@@ -1152,25 +1245,15 @@ def suppress_list() -> None:
 # diff command
 # ---------------------------------------------------------------------------
 
-def _confidence_to_severity_val(confidence: float) -> int:
-    if confidence >= 0.85:
-        return 4  # CRITICAL
-    if confidence >= 0.50:
-        return 3  # HIGH
-    if confidence >= 0.20:
-        return 2  # MEDIUM
-    return 1  # LOW
-
-
-def _render_diff(diff: Any, min_sev_val: int = 0) -> None:
+def _render_diff(diff: Any) -> None:
     import rich.box as box
 
-    LEVEL_COLORS = {"CRITICAL": "bold red", "HIGH": "red", "MEDIUM": "yellow",
+    level_colors = {"CRITICAL": "bold red", "HIGH": "red", "MEDIUM": "yellow",
                     "LOW": "blue", "MINIMAL": "dim green"}
 
     # Header
     console.print()
-    console.rule(f"[bold]trustblast diff[/bold]")
+    console.rule("[bold]trustblast diff[/bold]")
     b_time = diff.baseline_time[:19] if diff.baseline_time else ""
     c_time = diff.current_time[:19] if diff.current_time else ""
     console.print(f"  [dim]Baseline:[/dim] {diff.baseline_file}  ({b_time})")
@@ -1180,9 +1263,6 @@ def _render_diff(diff: Any, min_sev_val: int = 0) -> None:
     # Summary panel
     new_count = len(diff.new_findings)
     rem_count = len(diff.remediated_findings)
-    sev = diff.severity_summary
-    sev_color = LEVEL_COLORS.get(sev, "white")
-
     summary_text = (
         f"[{'bold red' if new_count else 'green'}]New findings:      {new_count}[/]\n"
         f"[{'green' if rem_count else 'dim'}]Remediated:        {rem_count}[/]\n"
@@ -1198,22 +1278,23 @@ def _render_diff(diff: Any, min_sev_val: int = 0) -> None:
     console.print(Panel(summary_text, title="[bold]Diff Summary[/bold]", border_style=border))
 
     # New findings table
-    filtered_new = [f for f in diff.new_findings
-                   if _confidence_to_severity_val(f.confidence) >= min_sev_val]
+    filtered_new = list(diff.new_findings)
     if filtered_new:
         console.print()
         console.print(f"[bold red]▲ NEW escalation paths ({len(filtered_new)}):[/bold red]")
         table = Table(box=box.SIMPLE, show_header=True, header_style="bold dim")
         table.add_column("Identity",   min_width=30)
         table.add_column("Pattern",    min_width=25)
+        table.add_column("Severity",   justify="center", min_width=8)
         table.add_column("Confidence", justify="center", min_width=10)
         table.add_column("Finding ID", min_width=18, style="dim")
         for f in filtered_new:
-            lc = LEVEL_COLORS.get(f.confidence_level, "white")
+            sc = level_colors.get(f.severity, "white")
             table.add_row(
                 f.identity_name,
                 f.pattern_id,
-                f"[{lc}]{f.confidence_level} ({f.confidence:.2f})[/{lc}]",
+                f"[{sc}]{f.severity}[/{sc}]",
+                f"{f.confidence_level} ({f.confidence:.2f})",
                 f.finding_id[:16] + "...",
             )
         console.print(table)
@@ -1250,8 +1331,9 @@ def _render_diff(diff: Any, min_sev_val: int = 0) -> None:
 @click.argument("current", type=click.Path(exists=True))
 @click.option("--output", type=click.Choice(["terminal", "json"]), default="terminal", show_default=True)
 @click.option("--output-file", type=click.Path(), default=None)
-@click.option("--min-severity", type=click.Choice(["CRITICAL", "HIGH", "MEDIUM", "LOW"]), default=None,
-              help="Only show new findings at or above this severity.")
+@click.option("--min-severity", type=click.Choice(["CRITICAL", "HIGH", "MEDIUM", "LOW"], case_sensitive=False),
+              default=None,
+              help="Only report new findings whose pattern severity is at or above this level.")
 @click.option("--fail-on-new", is_flag=True, default=False,
               help="Exit code 1 if any new findings (for CI gates).")
 def diff_cmd(baseline: str, current: str, output: str, output_file: str | None,
@@ -1272,9 +1354,8 @@ def diff_cmd(baseline: str, current: str, output: str, output_file: str | None,
         console.print(f"[bold red]Error:[/] {exc}")
         sys.exit(1)
 
-    # Apply min_severity filter to new findings display
-    SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
-    min_sev_val = SEVERITY_ORDER.get(min_severity, 0) if min_severity else 0
+    # --min-severity (pattern severity) applies to terminal output, JSON output and --fail-on-new
+    diff = diff.at_or_above(min_severity)
 
     if output == "json":
         json_out = json.dumps(diff.to_dict(), indent=2)
@@ -1284,17 +1365,10 @@ def diff_cmd(baseline: str, current: str, output: str, output_file: str | None,
         else:
             click.echo(json_out)
     else:
-        _render_diff(diff, min_sev_val)
+        _render_diff(diff)
 
     if fail_on_new and diff.has_regressions:
-        if min_severity:
-            # Only fail on new findings >= min_severity
-            filtered = [f for f in diff.new_findings
-                       if _confidence_to_severity_val(f.confidence) >= min_sev_val]
-            if filtered:
-                sys.exit(1)
-        else:
-            sys.exit(1)
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -1311,17 +1385,18 @@ def diff_cmd(baseline: str, current: str, output: str, output_file: str | None,
               help="Webhook URL for alerts (Slack incoming webhook or generic HTTP endpoint)")
 @click.option("--webhook-type", type=click.Choice(["slack", "generic"]),
               default="slack", show_default=True)
-@click.option("--min-severity", type=click.Choice(["CRITICAL", "HIGH", "MEDIUM", "LOW"]),
+@click.option("--min-severity", type=click.Choice(["CRITICAL", "HIGH", "MEDIUM", "LOW"], case_sensitive=False),
               default="HIGH", show_default=True,
-              help="Minimum finding severity to trigger an alert")
+              help="Minimum pattern severity of a new finding to trigger an alert")
 @click.option("--region", "-r", default="us-east-1", show_default=True)
 @click.option("--profile", "-p", default=None)
 @click.option("--max-hops",     default=5, show_default=True)
 @click.option("--min-confidence", default=0.1, show_default=True)
 @click.option("--scp-file",     type=click.Path(exists=True), default=None)
 def watch_cmd(
-    arn, interval, output_dir, webhook, webhook_type,
-    min_severity, region, profile, max_hops, min_confidence, scp_file,
+    arn: str | None, interval: str, output_dir: str, webhook: str | None, webhook_type: str,
+    min_severity: str, region: str, profile: str | None, max_hops: int, min_confidence: float,
+    scp_file: str | None,
 ) -> None:
     """
     Continuously scan on a schedule and alert on new escalation paths.
@@ -1353,7 +1428,7 @@ def watch_cmd(
         datefmt="%Y-%m-%dT%H:%M:%SZ",
     )
 
-    from .watch import run_watch, parse_interval
+    from .watch import parse_interval, run_watch
 
     try:
         parse_interval(interval)  # validate format early
@@ -1363,7 +1438,7 @@ def watch_cmd(
 
     # Show startup info
     target = arn or "entire account"
-    console.print(f"[bold]trustblast watch[/bold]")
+    console.print("[bold]trustblast watch[/bold]")
     console.print(f"  Target:   {target}")
     console.print(f"  Interval: {interval}")
     console.print(f"  Output:   {output_dir}")
@@ -1371,8 +1446,8 @@ def watch_cmd(
     if webhook:
         console.print(f"  Webhook:  {webhook_type} → {webhook[:50]}...")
     else:
-        console.print(f"  Webhook:  [dim]none — console logging only[/dim]")
-    console.print(f"  [dim]Press Ctrl+C to stop[/dim]")
+        console.print("  Webhook:  [dim]none — console logging only[/dim]")
+    console.print("  [dim]Press Ctrl+C to stop[/dim]")
     console.print()
 
     run_watch(
@@ -1502,7 +1577,6 @@ def history_trend(arn: str | None, days: int, account_id: str | None) -> None:
     min_s = min(scores) if scores else 0.0
 
     # Finding deltas
-    all_findings = store.trend(analyzed_arn=arn, account_id=account_id, days=days)
     console.print(
         f"\nScans: [bold]{len(data)}[/bold]   "
         f"Avg score: [bold]{avg:.1f}[/bold]   "

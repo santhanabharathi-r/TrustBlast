@@ -6,10 +6,7 @@ Python 3.14 compatibility issues.
 
 from __future__ import annotations
 
-import json
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from trustblast.collector import (
     _extract_permissions_from_policy_doc,
@@ -18,7 +15,6 @@ from trustblast.collector import (
 )
 from trustblast.domain import NodeType
 from trustblast.graph import ADMIN_TERMINAL_ID
-
 
 # ---------------------------------------------------------------------------
 # Helper / fixture data

@@ -6,6 +6,7 @@ Tests cover all model invariants, validators, and the FindingSet envelope.
 from __future__ import annotations
 
 import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -25,7 +26,6 @@ from trustblast.findings import (
     PolicyStatementRef,
     RemediationStep,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -490,7 +490,6 @@ def test_finding_set_has_high_confidence_true():
 
 
 def test_finding_set_has_high_confidence_false():
-    f = make_finding(score=0.1)  # THEORETICAL
     # must adjust confidence and step
     step = make_step(confidence=0.1)
     confidence = ConfidenceAssessment(

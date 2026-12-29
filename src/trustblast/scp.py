@@ -23,9 +23,9 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from .conditions import EvalContext, Tri, context_for_identity, evaluate, get_default_context
+from .conditions import EvalContext, Tri, evaluate
 
 logger = logging.getLogger(__name__)
 
@@ -50,19 +50,19 @@ class SCPEvaluator:
         self._deny_rules = deny_rules
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "SCPEvaluator":
+    def from_file(cls, path: str | Path) -> SCPEvaluator:
         raw = json.loads(Path(path).read_text())
         return cls.from_data(raw)
 
     @classmethod
-    def from_data(cls, data: Any) -> "SCPEvaluator":
+    def from_data(cls, data: Any) -> SCPEvaluator:
         """
         Parse SCP data in any of these formats:
         - Single policy document dict
         - List of policy document dicts
         - AWS Organizations format with "Content" or "content" field
         """
-        docs: list[dict] = []
+        docs: list[dict[str, Any]] = []
 
         if isinstance(data, list):
             for item in data:
@@ -113,7 +113,7 @@ class SCPEvaluator:
         self,
         action: str,
         resource: str = "*",
-        ctx: Optional[EvalContext] = None,
+        ctx: EvalContext | None = None,
     ) -> tuple[bool, bool, list[str]]:
         """
         Returns (is_unconditionally_blocked, is_conditionally_blocked, condition_keys).
@@ -169,29 +169,41 @@ class SCPEvaluator:
 
         return unconditional, conditional, condition_keys
 
-    def annotate_finding(self, finding: Any, ctx: Optional[EvalContext] = None) -> Any:
+    def annotate_finding(self, finding: Any, ctx: EvalContext | None = None) -> Any:
         """
         Annotate a Finding based on SCP evaluation.
         Returns a new Finding with updated confidence if any step is SCP-blocked.
         Imports Finding locally to avoid circular imports.
         """
-        from .findings import AssumptionRecord, ConfidenceAssessment
         from .domain import AssumptionCategory, ConfidenceLevelEnum
+        from .findings import AssumptionRecord, ConfidenceAssessment
 
         blocked_steps: list[str] = []
         condition_keys: list[str] = []
         any_blocked = False
 
-        for step in finding.attack_path:
-            unconditional, conditional, ckeys = self.is_blocked(step.action, ctx=ctx)
+        for action in _actions_to_check(finding):
+            unconditional, conditional, ckeys = self.is_blocked(action, ctx=ctx)
             if unconditional:
-                blocked_steps.append(step.action)
+                blocked_steps.append(action)
                 any_blocked = True
             elif conditional:
                 condition_keys.extend(ckeys)
 
         if not any_blocked and not condition_keys:
-            return finding
+            # The SCPs were evaluated and none of them stops this path: keep the score, but stop
+            # reporting the SCP layer as unchecked.
+            from .domain import PolicyType
+            layers = [p for p in finding.confidence.unevaluated_policy_layers if p != PolicyType.SCP]
+            checked = ConfidenceAssessment(
+                score=finding.confidence.score,
+                level=finding.confidence.level,
+                unevaluated_policy_layers=layers,
+                scp_evaluated=True,
+                rationale=f"{finding.confidence.rationale} SCPs evaluated: no deny blocks this path.".strip(),
+                step_confidence_floor=finding.confidence.step_confidence_floor,
+            )
+            return self._rebuild(finding, checked, list(finding.assumptions))
 
         # Build new confidence
         if any_blocked:
@@ -210,7 +222,7 @@ class SCPEvaluator:
             unevaluated_policy_layers=finding.confidence.unevaluated_policy_layers,
             scp_evaluated=True,
             rationale=(
-                f"SCP evaluated. "
+                "SCP evaluated. "
                 + (f"Unconditional deny blocks: {', '.join(blocked_steps)}. " if blocked_steps else "")
                 + (f"Conditional deny found with keys: {', '.join(condition_keys)}" if condition_keys else "")
             ),
@@ -230,7 +242,11 @@ class SCPEvaluator:
                 affects_confidence=True,
             ))
 
-        # Return new Finding using build()
+        return self._rebuild(finding, new_confidence, new_assumptions)
+
+    @staticmethod
+    def _rebuild(finding: Any, confidence: Any, assumptions: list[Any]) -> Any:
+        """Copy of `finding` with a new confidence/assumptions; the original if it cannot be rebuilt."""
         try:
             return finding.__class__.build(
                 finding_type=finding.finding_type,
@@ -238,8 +254,8 @@ class SCPEvaluator:
                 account_id=finding.account_id,
                 title=finding.title,
                 attack_path=list(finding.attack_path),
-                confidence=new_confidence,
-                assumptions=new_assumptions,
+                confidence=confidence,
+                assumptions=assumptions,
                 remediation=list(finding.remediation),
                 pattern_id=finding.pattern_id,
                 detected_at=finding.detected_at,
@@ -252,27 +268,48 @@ class SCPEvaluator:
             return finding
 
 
-def _extract_policy_doc(item: Any) -> Optional[dict]:
+def _actions_to_check(finding: Any) -> list[str]:
+    """
+    Every concrete action the finding needs: the path's edge actions plus all permissions its
+    pattern requires. A path edge such as iam:PassRole is only one of them; an SCP that denies
+    lambda:CreateFunction breaks passrole_lambda just as well. Wildcard requirements are skipped
+    (they describe "any of these", so one denied member does not block the pattern).
+    """
+    actions = [step.action for step in finding.attack_path]
+    try:
+        from .patterns import load_builtin_patterns
+        pattern = next(
+            (p for p in load_builtin_patterns() if p.pattern_id == finding.pattern_id), None
+        )
+    except Exception:  # pragma: no cover - pattern files are validated on load
+        pattern = None
+    if pattern is not None:
+        for step in pattern.steps:
+            for req in step.requirements:
+                if "*" not in req.action and "?" not in req.action:
+                    actions.append(req.action)
+    return list(dict.fromkeys(actions))
+
+
+def _as_policy_doc(content: Any) -> dict[str, Any] | None:
+    """A policy body is either a JSON string or an already-parsed object."""
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except Exception:
+            return None
+    return content if isinstance(content, dict) else None
+
+
+def _extract_policy_doc(item: Any) -> dict[str, Any] | None:
     """Extract a policy document from various AWS formats."""
     if not isinstance(item, dict):
         return None
     # AWS Organizations format: {"PolicySummary": {...}, "Content": "...json..."}
     if "Content" in item:
-        content = item["Content"]
-        if isinstance(content, str):
-            try:
-                return json.loads(content)
-            except Exception:
-                return None
-        return content
+        return _as_policy_doc(item["Content"])
     if "content" in item:
-        content = item["content"]
-        if isinstance(content, str):
-            try:
-                return json.loads(content)
-            except Exception:
-                return None
-        return content
+        return _as_policy_doc(item["content"])
     # Direct policy document
     if "Statement" in item:
         return item

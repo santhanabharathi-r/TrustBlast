@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the README "Escalation Patterns" tables, generated from src/trustblast/data/builtin.yaml."""
+"""Print the "Escalation Patterns" tables for docs/patterns.md, generated from src/trustblast/data/builtin.yaml."""
 
 from pathlib import Path
 

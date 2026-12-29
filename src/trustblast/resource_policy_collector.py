@@ -10,21 +10,20 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional
+from typing import Any
 
-import boto3
-from .awsauth import make_session
 from botocore.exceptions import ClientError
 
+from .awsauth import make_session
 from .domain import Permission
 
 logger = logging.getLogger(__name__)
 
 
 def collect_resource_policy_grants(
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
-    target_principal_arns: Optional[set[str]] = None,
+    target_principal_arns: set[str] | None = None,
 ) -> dict[str, list[Permission]]:
     """
     Collect permissions granted TO IAM identities via resource-based policies.
@@ -47,7 +46,7 @@ def _extract_grants_for_principals(
     policy_doc: dict[str, Any],
     resource_arn: str,
     source_description: str,
-    target_principal_arns: Optional[set[str]],
+    target_principal_arns: set[str] | None,
 ) -> dict[str, list[Permission]]:
     """Extract Allow grants from a resource policy for specific principals."""
     grants: dict[str, list[Permission]] = {}
@@ -99,7 +98,7 @@ def _extract_grants_for_principals(
 
 def _collect_lambda_resource_policies(
     session: Any, region: str,
-    target_principals: Optional[set[str]],
+    target_principals: set[str] | None,
     result: dict[str, list[Permission]],
 ) -> None:
     try:
@@ -126,7 +125,7 @@ def _collect_lambda_resource_policies(
 
 def _collect_s3_bucket_policies(
     session: Any, region: str,
-    target_principals: Optional[set[str]],
+    target_principals: set[str] | None,
     result: dict[str, list[Permission]],
 ) -> None:
     try:
@@ -150,7 +149,7 @@ def _collect_s3_bucket_policies(
 
 def _collect_sqs_policies(
     session: Any, region: str,
-    target_principals: Optional[set[str]],
+    target_principals: set[str] | None,
     result: dict[str, list[Permission]],
 ) -> None:
     try:
@@ -176,7 +175,7 @@ def _collect_sqs_policies(
 
 def _collect_sns_policies(
     session: Any, region: str,
-    target_principals: Optional[set[str]],
+    target_principals: set[str] | None,
     result: dict[str, list[Permission]],
 ) -> None:
     try:

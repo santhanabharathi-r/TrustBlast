@@ -4,13 +4,10 @@ Tests for trustblast.report — HTML report generator.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-import pytest
-
 from trustblast.report import generate_html_report
-
 
 # ---------------------------------------------------------------------------
 # Minimal test data helpers
@@ -23,7 +20,7 @@ def _finding_set_dict(
     blast_radius_score: float = 7.5,
     blast_radius_level: str = "HIGH",
 ) -> dict:
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     flist = []
     for i in range(findings):
         flist.append({
@@ -64,7 +61,7 @@ def _account_scan_dict(
     total_identities: int = 8,
     identities_with_findings: int = 2,
 ) -> dict:
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     results = []
     for i in range(identities_with_findings):
         arn = f"arn:aws:iam::{account_id}:role/role-{i}"

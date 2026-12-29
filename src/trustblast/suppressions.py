@@ -27,10 +27,10 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
-from dataclasses import dataclass, field, asdict
-from datetime import date, datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import yaml
 
@@ -47,18 +47,18 @@ class Suppression:
     reason:        str
     suppressed_by: str = ""
     suppressed_at: str = ""
-    expires_at:    Optional[str] = None   # ISO-8601 or null
+    expires_at:    str | None = None   # ISO-8601 or null
 
     def is_expired(self) -> bool:
         if not self.expires_at:
             return False
         try:
             expiry = datetime.fromisoformat(self.expires_at.replace("Z", "+00:00"))
-            return datetime.now(timezone.utc) > expiry
+            return datetime.now(UTC) > expiry
         except (ValueError, AttributeError):
             return False
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "finding_id":    self.finding_id,
             "reason":        self.reason,
@@ -93,10 +93,10 @@ class SuppressionRule:
     pattern:    str = ""          # glob matched against the pattern id
     finding_id: str = ""          # exact finding id
     owner:      str = ""
-    expires:    Optional[date] = None
+    expires:    date | None = None
 
-    def is_expired(self, today: Optional[date] = None) -> bool:
-        return self.expires is not None and (today or datetime.now(timezone.utc).date()) > self.expires
+    def is_expired(self, today: date | None = None) -> bool:
+        return self.expires is not None and (today or datetime.now(UTC).date()) > self.expires
 
     def matches(self, finding: Any) -> bool:
         if self.finding_id and finding.finding_id != self.finding_id:
@@ -115,7 +115,7 @@ class SuppressionRule:
         return self.id or self.reason[:40]
 
 
-def _parse_expires(raw: Any, where: str) -> Optional[date]:
+def _parse_expires(raw: Any, where: str) -> date | None:
     if raw in (None, ""):
         return None
     if isinstance(raw, datetime):
@@ -164,11 +164,11 @@ def load_rules(path: Path) -> list[SuppressionRule]:
     return rules
 
 
-_rules_override: Optional[Path] = None
+_rules_override: Path | None = None
 _rules_cache: dict[tuple[str, float], list[SuppressionRule]] = {}
 
 
-def set_rules_file(path: Optional[str | Path]) -> None:
+def set_rules_file(path: str | Path | None) -> None:
     """Use this rules file (None = auto-discover in the working directory)."""
     global _rules_override
     _rules_override = Path(path) if path else None
@@ -176,7 +176,7 @@ def set_rules_file(path: Optional[str | Path]) -> None:
         raise SuppressionRulesError(f"suppressions file not found: {_rules_override}")
 
 
-def rules_path() -> Optional[Path]:
+def rules_path() -> Path | None:
     if _rules_override is not None:
         return _rules_override
     for name in RULES_FILE_NAMES:
@@ -185,7 +185,7 @@ def rules_path() -> Optional[Path]:
     return None
 
 
-def active_rules() -> tuple[Optional[Path], list[SuppressionRule]]:
+def active_rules() -> tuple[Path | None, list[SuppressionRule]]:
     """(path, all rules) for the configured/discovered file; cached per file version."""
     path = rules_path()
     if path is None:
@@ -200,7 +200,7 @@ def active_rules() -> tuple[Optional[Path], list[SuppressionRule]]:
 class SuppressionStore:
     """Loads, saves, and queries suppressions."""
 
-    def __init__(self, path: Optional[Path] = None) -> None:
+    def __init__(self, path: Path | None = None) -> None:
         if path:
             self._path = path
         elif LOCAL_SUPPRESSIONS_FILE.exists():
@@ -234,9 +234,9 @@ class SuppressionStore:
         finding_id: str,
         reason: str,
         suppressed_by: str = "",
-        expires_at: Optional[str] = None,
+        expires_at: str | None = None,
     ) -> Suppression:
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         sup = Suppression(
             finding_id=finding_id,
             reason=reason,
@@ -255,7 +255,7 @@ class SuppressionStore:
             return True
         return False
 
-    def is_suppressed(self, finding_id: str) -> tuple[bool, Optional[Suppression]]:
+    def is_suppressed(self, finding_id: str) -> tuple[bool, Suppression | None]:
         """Returns (is_active_suppression, suppression_or_None)."""
         sup = self._suppressions.get(finding_id)
         if sup is None:
@@ -269,9 +269,9 @@ class SuppressionStore:
 
     def filter_findings(
         self,
-        findings: list,
+        findings: list[Any],
         warn_expired: bool = True,
-    ) -> tuple[list, list, int]:
+    ) -> tuple[list[Any], list[Any], int]:
         """
         Filter suppressed findings from a list of Finding objects.
         Returns (active_findings, suppressed_findings, expired_suppression_count).

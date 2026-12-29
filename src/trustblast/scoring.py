@@ -28,7 +28,7 @@ Score factors (additive):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 DEFENSE_EVASION_PATTERNS = frozenset({
@@ -87,10 +87,7 @@ def compute_blast_radius(
             finding_count=0, suppressed_count=suppressed_count,
         )
 
-    from .domain import ConfidenceLevelEnum
 
-    confidences = [f.confidence.score for f in findings]
-    max_conf = max(confidences)
     pattern_ids = {f.pattern_id for f in findings}
     direct_admin = [f for f in findings if f.path_length == 1]
     high_conf_direct = [f for f in direct_admin if f.confidence.score >= 0.85]
@@ -98,10 +95,10 @@ def compute_blast_radius(
     # Highest-confidence direct admin (worst case)
     if high_conf_direct:
         score += 4.0
-        factors.append(f"Direct admin path (HIGH confidence): +4.0")
+        factors.append("Direct admin path (HIGH confidence): +4.0")
     elif direct_admin:
         score += 2.0
-        factors.append(f"Direct admin path (lower confidence): +2.0")
+        factors.append("Direct admin path (lower confidence): +2.0")
 
     # Confidence level of best non-direct finding
     best_non_direct = [f for f in findings if f.path_length > 1]
@@ -109,10 +106,10 @@ def compute_blast_radius(
         best_conf = max(f.confidence.score for f in best_non_direct)
         if best_conf >= 0.5:
             score += 2.5
-            factors.append(f"Multi-hop escalation path (MEDIUM+ confidence): +2.5")
+            factors.append("Multi-hop escalation path (MEDIUM+ confidence): +2.5")
         elif best_conf >= 0.2:
             score += 1.0
-            factors.append(f"Multi-hop escalation path (LOW confidence): +1.0")
+            factors.append("Multi-hop escalation path (LOW confidence): +1.0")
 
     # CRITICAL-severity pattern count
     critical_count = len(pattern_ids & CRITICAL_SEVERITY_PATTERNS)
@@ -136,7 +133,7 @@ def compute_blast_radius(
     supply = pattern_ids & SUPPLY_CHAIN_PATTERNS
     if supply:
         score += 0.5
-        factors.append(f"Supply chain attack capability: +0.5")
+        factors.append("Supply chain attack capability: +0.5")
 
     # Volume
     n = len(findings)

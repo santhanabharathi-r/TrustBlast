@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
 
 from trustblast.domain import Permission
 from trustblast.patterns import (
     EscalationPattern,
-    EscalationStep,
     PermissionRequirement,
     _action_matches,
     load_builtin_patterns,
@@ -105,7 +103,7 @@ def test_all_patterns_have_complete_fields():
 def test_builtin_patterns_have_required_fields():
     patterns = EscalationPattern.load_yaml(BUILTIN_YAML)
     for p in patterns:
-        assert p.pattern_id, f"Pattern missing id"
+        assert p.pattern_id, "Pattern missing id"
         assert p.name, f"Pattern {p.pattern_id} missing name"
         assert p.category, f"Pattern {p.pattern_id} missing category"
         assert p.severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW")

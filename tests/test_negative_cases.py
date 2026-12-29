@@ -6,12 +6,10 @@ common low-privilege permission sets.
 
 from __future__ import annotations
 
-import pytest
-
 from trustblast.analyzer import analyze_graph
 from trustblast.collector import _apply_deny_filter, _build_escalation_edges
 from trustblast.domain import NodeType, Permission
-from trustblast.graph import ADMIN_TERMINAL_ID, IdentityGraph, IdentityNode
+from trustblast.graph import IdentityGraph, IdentityNode
 from trustblast.patterns import load_builtin_patterns
 
 ACCOUNT_ID = "123456789012"

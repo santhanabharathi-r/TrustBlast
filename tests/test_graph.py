@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import json
-import pytest
 from pathlib import Path
 
 from trustblast.domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission
 from trustblast.graph import (
     ADMIN_TERMINAL_ID,
-    AttackPath,
     IdentityGraph,
     IdentityNode,
     PermissionEdge,
 )
-
 
 FIXTURES = Path(__file__).parent / "fixtures" / "graphs"
 

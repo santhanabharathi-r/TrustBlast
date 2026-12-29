@@ -6,14 +6,12 @@ Uses pre-built fixture graphs to avoid live AWS calls.
 from __future__ import annotations
 
 import json
-import pytest
 from pathlib import Path
 
 from trustblast.analyzer import analyze_graph
 from trustblast.domain import ConfidenceLevelEnum, EdgeType, FindingType, NodeType, Permission
 from trustblast.findings import FindingSet
 from trustblast.graph import (
-    ADMIN_TERMINAL_ID,
     IdentityGraph,
     IdentityNode,
     PermissionEdge,

@@ -1,0 +1,195 @@
+name: TrustBlast IAM attack-path scan
+description: >
+  Find IAM privilege-escalation paths in an AWS account, fail the job on a severity threshold and
+  upload the results to GitHub code scanning as SARIF. Read-only: it never changes anything in AWS.
+author: santhanabharathi-r
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  command:
+    description: "analyze (one identity, needs `arn`) or scan-account (every role and user)."
+    default: scan-account
+  arn:
+    description: "Role or user ARN to analyze. Required when command is analyze."
+    default: ""
+  profile:
+    description: "AWS CLI profile. Leave empty to use the credentials already in the environment."
+    default: ""
+  region:
+    description: "AWS region for API calls. Also the Security Hub region in json-asff output."
+    default: us-east-1
+  role-to-assume:
+    description: "IAM role ARN to assume for the scan (trustblast --role), e.g. a read-only audit role."
+    default: ""
+  external-id:
+    description: "External ID for role-to-assume."
+    default: ""
+  severity:
+    description: "Only report these severities, comma separated (critical,high,medium,low)."
+    default: ""
+  fail-on:
+    description: "Fail the job if a finding at or above this severity exists (critical, high, medium, low). Empty = never fail on findings."
+    default: ""
+  min-confidence:
+    description: "Minimum path confidence to report (0.0-1.0)."
+    default: ""
+  custom-patterns:
+    description: "Path to a custom pattern file or directory (see docs)."
+    default: ""
+  suppressions-file:
+    description: "Path to a YAML suppression rules file."
+    default: ""
+  config:
+    description: "Path to a trustblast.yaml config file."
+    default: ""
+  output-formats:
+    description: "Extra output formats, comma separated: json, csv, json-ocsf, json-asff. SARIF is always written when upload-sarif is true."
+    default: ""
+  output-directory:
+    description: "Directory for result files."
+    default: trustblast-results
+  upload-sarif:
+    description: "Upload the SARIF file to GitHub code scanning (needs `security-events: write`)."
+    default: "true"
+  sarif-category:
+    description: "Category for the SARIF upload; use different values when scanning several accounts in one workflow."
+    default: trustblast
+  upload-artifact:
+    description: "Also keep the result files as a workflow artifact."
+    default: "false"
+  python-version:
+    description: "Python version used to run trustblast (3.11 or newer)."
+    default: "3.12"
+  extra-args:
+    description: "Additional arguments passed to trustblast unchanged."
+    default: ""
+
+outputs:
+  exit-code:
+    description: "Exit code of trustblast: 0 ok, 1 run failed, 2 bad usage, 3 findings met fail-on."
+    value: ${{ steps.scan.outputs.exit-code }}
+  results-directory:
+    description: "Directory containing the result files."
+    value: ${{ inputs.output-directory }}
+  sarif-file:
+    description: "Path of the SARIF file, empty if none was written."
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install trustblast
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python -m pip install --quiet "$ACTION_PATH"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        IN_COMMAND: ${{ inputs.command }}
+        IN_ARN: ${{ inputs.arn }}
+        IN_PROFILE: ${{ inputs.profile }}
+        IN_REGION: ${{ inputs.region }}
+        IN_ROLE: ${{ inputs.role-to-assume }}
+        IN_EXTERNAL_ID: ${{ inputs.external-id }}
+        IN_SEVERITY: ${{ inputs.severity }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        IN_CUSTOM_PATTERNS: ${{ inputs.custom-patterns }}
+        IN_SUPPRESSIONS: ${{ inputs.suppressions-file }}
+        IN_CONFIG: ${{ inputs.config }}
+        IN_FORMATS: ${{ inputs.output-formats }}
+        IN_OUT_DIR: ${{ inputs.output-directory }}
+        IN_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        IN_EXTRA: ${{ inputs.extra-args }}
+      run: |
+        set -uo pipefail
+        case "$IN_COMMAND" in
+          analyze|scan-account) ;;
+          *) echo "::error::command must be analyze or scan-account, got '$IN_COMMAND'"; exit 2 ;;
+        esac
+        if [[ "$IN_COMMAND" == analyze && -z "$IN_ARN" ]]; then
+          echo "::error::command analyze needs the 'arn' input"; exit 2
+        fi
+
+        glob=()
+        [[ -n "$IN_CONFIG" ]] && glob+=(--config "$IN_CONFIG")
+
+        args=("$IN_COMMAND")
+        [[ "$IN_COMMAND" == analyze ]] && args+=("$IN_ARN")
+        args+=(--region "$IN_REGION")
+        [[ -n "$IN_PROFILE" ]] && args+=(--profile "$IN_PROFILE")
+        [[ -n "$IN_ROLE" ]] && args+=(--role "$IN_ROLE")
+        [[ -n "$IN_EXTERNAL_ID" ]] && args+=(--external-id "$IN_EXTERNAL_ID")
+        [[ -n "$IN_FAIL_ON" ]] && args+=(--fail-on "$IN_FAIL_ON")
+        [[ -n "$IN_MIN_CONFIDENCE" ]] && args+=(--min-confidence "$IN_MIN_CONFIDENCE")
+        [[ -n "$IN_CUSTOM_PATTERNS" ]] && args+=(--custom-patterns "$IN_CUSTOM_PATTERNS")
+        [[ -n "$IN_SUPPRESSIONS" ]] && args+=(--suppressions-file "$IN_SUPPRESSIONS")
+
+        IFS=',' read -r -a sevs <<< "$IN_SEVERITY"
+        for s in "${sevs[@]+"${sevs[@]}"}"; do
+          s="${s//[[:space:]]/}"
+          [[ -n "$s" ]] && args+=(--severity "$s")
+        done
+
+        formats=()
+        [[ "$IN_UPLOAD_SARIF" == "true" ]] && formats+=(sarif)
+        IFS=',' read -r -a extra_formats <<< "$IN_FORMATS"
+        for f in "${extra_formats[@]+"${extra_formats[@]}"}"; do
+          f="${f//[[:space:]]/}"
+          [[ -n "$f" ]] && formats+=("$f")
+        done
+        for f in "${formats[@]+"${formats[@]}"}"; do args+=(-M "$f"); done
+        args+=(--output-directory "$IN_OUT_DIR" --output-filename trustblast)
+
+        # shellcheck disable=SC2206  # extra-args is intentionally word-split
+        extra=($IN_EXTRA)
+
+        trustblast "${glob[@]+"${glob[@]}"}" "${args[@]}" "${extra[@]+"${extra[@]}"}"
+        code=$?
+
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [[ -f "$IN_OUT_DIR/trustblast.sarif" ]]; then
+          echo "sarif-file=$IN_OUT_DIR/trustblast.sarif" >> "$GITHUB_OUTPUT"
+        else
+          echo "sarif-file=" >> "$GITHUB_OUTPUT"
+        fi
+        # Exit 0 here so the upload below always runs; the last step re-raises the code.
+        exit 0
+
+    - name: Upload SARIF to code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != '' }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Keep result files
+      if: ${{ always() && inputs.upload-artifact == 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.sarif-category }}-results
+        path: ${{ inputs.output-directory }}
+        if-no-files-found: ignore
+
+    - name: Apply scan result
+      if: ${{ always() && steps.scan.outputs.exit-code != '0' }}
+      shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        if [[ "$CODE" == 3 ]]; then
+          echo "::error::TrustBlast found findings at or above the fail-on severity."
+        else
+          echo "::error::TrustBlast failed with exit code $CODE."
+        fi
+        exit "${CODE:-1}"

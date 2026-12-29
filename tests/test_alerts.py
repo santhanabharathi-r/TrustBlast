@@ -5,21 +5,16 @@ Mocks urllib HTTP calls — no network required.
 
 from __future__ import annotations
 
-import json
 import urllib.error
-from dataclasses import dataclass, field
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from trustblast.alerts import (
     SEVERITY_EMOJI,
-    send_slack_alert,
-    send_generic_webhook,
     _post_webhook,
+    send_generic_webhook,
+    send_slack_alert,
 )
 from trustblast.diff import FindingChange, ScanDiff
-
 
 # ---------------------------------------------------------------------------
 # Helpers

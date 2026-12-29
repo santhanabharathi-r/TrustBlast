@@ -2,6 +2,14 @@
 
 ## Unreleased
 ### Added
+- **`trustblast scan-org`**: scan every account of an AWS Organization by assuming a role in each member
+  account (`--member-role`, `--external-id`, `--accounts`, `--exclude-accounts`, `--skip-management`). SCPs are
+  read with the management credentials and applied per account; combined SARIF/ASFF/OCSF/CSV/JSON output; an
+  account that fails is reported and makes the run exit 1 unless `--allow-partial`.
+- **Security Hub and OCSF output**: `-M json-asff` (ASFF, accepted by `batch-import-findings`) and
+  `-M json-ocsf` (OCSF 1.3.0 Detection Finding with ATT&CK data).
+- **GitHub Action** (`action.yml`, docs in `docs/github-action.md`): scan, SARIF upload to code scanning even when
+  the severity gate fails the job, optional artifact upload.
 - **Custom patterns at run time**: `--custom-patterns PATH` (file or directory, repeatable; also a config-file key)
   on `analyze`, `scan-account` and `patterns list`. Files are validated on load, ids cannot shadow built-in
   patterns, and custom patterns work with severity filters, `--fail-on`, SARIF and CSV.
@@ -9,8 +17,6 @@
   from category), shown in `patterns list`, SARIF rule tags and a `mitre_attack` CSV column.
 - Short flags `-r/--region`, `-p/--profile`, `-o/--output` on `analyze`, `scan-account` and `watch`;
   `patterns list -o json`.
-### Fixed
-- `create_access_key` pointed to ATT&CK `T1552/005` (cloud instance metadata); now `T1098/001`.
 - **Role assumption** on `analyze` and `scan-account`: `--role`, `--external-id`, `--role-session-name`,
   `--session-duration`, `--mfa-serial`/`--mfa-code`. All collectors share one session factory (`awsauth.py`);
   sessions without MFA renew automatically.
@@ -45,6 +51,26 @@
 - SCP Deny conditions are evaluated per principal (e.g. "deny unless caller is OrgAdmin") instead of always
   being treated as unknown.
 ### Fixed
+- **`analyze` reported "no escalation paths, MINIMAL" for an ARN that does not exist** (or is malformed or of an
+  unsupported type), exit code 0, so a typo passed a `--fail-on` gate. It now exits 2 for a bad ARN and 1 for a
+  missing identity. `sts` assumed-role ARNs are resolved to the IAM role (they previously produced zero findings)
+  and the partition (`aws-cn`, `aws-us-gov`) is preserved.
+- **`analyze --save-snapshot` silently ignored `--scp-file`, automatic SCP collection, `--regions` and
+  `--resource-policies`.** Saving a snapshot no longer changes the analysis, and `--from-snapshot` accepts `--scp-file`.
+- **SCP evaluation only checked a path's edge action** (e.g. `iam:PassRole`). An SCP denying `lambda:CreateFunction`
+  did not affect `passrole_lambda`. Every concrete action the pattern requires is now checked. A finding that
+  passed SCP evaluation is marked as SCP-checked instead of still reading "SCP not evaluated".
+- `diff --min-severity`, `diff --fail-on-new` and `watch --min-severity` compared the confidence score against a
+  severity name. They now use the pattern's severity, which is also shown in diff output, webhook payloads and JSON.
+  `--min-severity` is case-insensitive and also filters `diff -o json`.
+- `history compare` never showed the current week's scan (scans stamped in the same second as the query fell outside
+  the window).
+- `watch` kept sleeping up to a minute after Ctrl+C when a scan had failed.
+- Dropped the unused `pytest-asyncio` dependency (it made pytest warn). `ruff` and `mypy --strict` now pass and are
+  blocking in CI.
+- SARIF results now carry a physical location and `primaryLocationLineHash`; GitHub code scanning only displays
+  results with a file and line, so previous SARIF output would not have shown up there.
+- `create_access_key` pointed to ATT&CK `T1552/005` (cloud instance metadata); now `T1098/001`.
 - **Roles and users with an IAM path** (e.g. AWS SSO roles under `/aws-reserved/sso.amazonaws.com/`) failed in
   `analyze`: the whole path was sent to AWS as the entity name. The name is now the last ARN segment.
 - `scan-account --save-snapshot` printed "not supported". It now saves the account graph; replay one identity with

@@ -27,7 +27,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Optional
 
 # Add src to path for development usage
 _src = Path(__file__).parent.parent / "src"
@@ -120,10 +119,10 @@ def _build_fixture_graph_and_analyze(
     Build a minimal IdentityGraph with the given permissions and run analyze_graph.
     Returns the set of pattern_ids found.
     """
+    from trustblast.analyzer import analyze_graph
+    from trustblast.collector import _build_escalation_edges
     from trustblast.domain import NodeType, Permission
     from trustblast.graph import IdentityGraph, IdentityNode
-    from trustblast.collector import _build_escalation_edges
-    from trustblast.analyzer import analyze_graph
     from trustblast.patterns import load_builtin_patterns
 
     patterns = load_builtin_patterns()
@@ -168,10 +167,10 @@ def _run_fixture_mode() -> dict:
             # Build a minimal no-finding scenario
             if scenario_id == "neg1":
                 # PassRole scoped to specific non-admin role
+                from trustblast.analyzer import analyze_graph
+                from trustblast.collector import _build_escalation_edges
                 from trustblast.domain import NodeType, Permission
                 from trustblast.graph import IdentityGraph, IdentityNode
-                from trustblast.collector import _build_escalation_edges
-                from trustblast.analyzer import analyze_graph
                 from trustblast.patterns import load_builtin_patterns
 
                 patterns = load_builtin_patterns()
@@ -222,7 +221,6 @@ def _run_fixture_mode() -> dict:
         else:
             total_positive += 1
             tp_patterns = [p for p in expected_patterns if p in found_patterns]
-            fn_patterns = [p for p in expected_patterns if p not in found_patterns]
             detected = bool(tp_patterns)
             if detected:
                 true_positives += 1

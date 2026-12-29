@@ -6,11 +6,11 @@ Uses inline JSON fixture dicts written to tmp_path — no AWS calls.
 from __future__ import annotations
 
 import json
-import pytest
 from pathlib import Path
 
-from trustblast.diff import compute_diff, ScanDiff, FindingChange
+import pytest
 
+from trustblast.diff import compute_diff
 
 # ---------------------------------------------------------------------------
 # Helpers to build minimal valid scan JSON
@@ -276,9 +276,10 @@ def test_diff_has_regressions_property(tmp_path):
 
 
 def test_diff_severity_summary(tmp_path):
-    """HIGH confidence new finding → severity_summary='HIGH'."""
-    # HIGH band: 0.50 <= score < 0.85
-    f1 = _make_finding(finding_id="id-high", confidence_score=0.65, confidence_level="HIGH")
+    """severity_summary is the highest pattern severity among new findings (not the confidence)."""
+    # attach_policy is a HIGH-severity pattern; the confidence band plays no part
+    f1 = _make_finding(finding_id="id-high", pattern_id="cloudwatch_delete_alarms",
+                       confidence_score=0.65, confidence_level="HIGH")
     baseline = _make_single_scan(findings=[])
     current = _make_single_scan(findings=[f1])
 
@@ -289,3 +290,54 @@ def test_diff_severity_summary(tmp_path):
 
     assert diff.severity_summary == "HIGH"
     assert diff.max_new_confidence == pytest.approx(0.65)
+
+
+# ---- severity is the pattern's, not the confidence's ------------------------------------
+
+def _scan(path, findings):
+    import json
+    path.write_text(json.dumps({
+        "analyzed_arn": "arn:aws:iam::123456789012:role/R", "findings": findings,
+        "blast_radius_score": 1.0, "blast_radius_level": "LOW"}))
+    return str(path)
+
+
+def _f(fid, pattern, score):
+    return {"finding_id": fid, "pattern_id": pattern, "title": "t", "finding_type": "privilege_escalation",
+            "confidence": {"score": score, "level": "LOW" if score < 0.5 else "HIGH"}}
+
+
+def test_diff_severity_comes_from_the_pattern_not_the_confidence(tmp_path):
+    from trustblast.diff import compute_diff
+    base = _scan(tmp_path / "a.json", [])
+    cur = _scan(tmp_path / "b.json", [_f("1" * 64, "passrole_lambda", 0.1)])   # CRITICAL pattern, low confidence
+    d = compute_diff(base, cur)
+    assert d.new_findings[0].severity == "CRITICAL" and d.severity_summary == "CRITICAL"
+
+
+def test_diff_min_severity_filters_by_pattern_severity(tmp_path):
+    from trustblast.diff import compute_diff
+    base = _scan(tmp_path / "a.json", [])
+    cur = _scan(tmp_path / "b.json", [
+        _f("1" * 64, "passrole_lambda", 0.9),        # CRITICAL
+        _f("2" * 64, "cloudwatch_delete_alarms", 0.9)])   # lower severity, same confidence
+    d = compute_diff(base, cur)
+    kept = d.at_or_above("critical")
+    assert [f.pattern_id for f in kept.new_findings] == ["passrole_lambda"]
+    assert d.at_or_above(None) is d and len(d.at_or_above("low").new_findings) == 2
+
+
+def test_diff_cli_min_severity_applies_to_json_and_exit_code(tmp_path):
+    import json
+
+    from click.testing import CliRunner
+
+    from trustblast.cli import main
+    base = _scan(tmp_path / "a.json", [])
+    cur = _scan(tmp_path / "b.json", [_f("2" * 64, "cloudwatch_delete_alarms", 0.9)])
+    res = CliRunner().invoke(main, ["diff", base, cur, "--output", "json", "--min-severity", "critical",
+                                    "--fail-on-new"])
+    body = json.loads(res.output[res.output.index("{"): res.output.rindex("}") + 1])
+    assert body["summary"]["new_findings"] == 0 and res.exit_code == 0     # filtered out, so no failure
+    res = CliRunner().invoke(main, ["diff", base, cur, "--output", "json", "--fail-on-new"])
+    assert res.exit_code == 1

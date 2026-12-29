@@ -8,16 +8,18 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from dataclasses import dataclass, field as dc_field
-from datetime import datetime, timezone
-from typing import Any, Optional
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
-import uuid as _uuid_module
-
-logger = logging.getLogger(__name__)
-
+from . import patterns as _patterns_module
 from .audit import AuditTrail
-from .collector import EDGE_TYPE_TO_PATTERN, collect
+from .collector import (
+    EDGE_TYPE_TO_PATTERN,
+    IdentityNotFoundError,
+    collect,
+    normalize_identity_arn,
+)
 from .conditions import EvalContext, context_for_identity, get_default_context
 from .domain import AssumptionCategory, ConfidenceLevelEnum, FindingType, NodeType, PolicyType
 from .findings import (
@@ -30,7 +32,8 @@ from .findings import (
 from .graph import AttackPath, IdentityGraph, IdentityNode
 from .pathfinder import PathFinder
 from .patterns import EscalationPattern, load_builtin_patterns
-from . import patterns as _patterns_module
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -40,7 +43,7 @@ class IdentityResult:
     node_type:          str
     finding_count:      int
     highest_confidence: float
-    findings:           list  # list[Finding]
+    findings:           list[Any]  # list[Finding]
     blast_radius_score: float = 0.0
     blast_radius_level: str   = ""
 
@@ -53,12 +56,12 @@ class AccountScanResult:
     scan_completed_at:            str
     total_identities_analyzed:    int
     identities_with_findings:     int
-    results:                      list  # list[IdentityResult]
-    incomplete_apis:              list  # list[str]
+    results:                      list[Any]  # list[IdentityResult]
+    incomplete_apis:              list[Any]  # list[str]
     scan_complete:                bool
     pattern_file_version:         str
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
             "account_id": self.account_id,
@@ -88,7 +91,7 @@ class AccountScanResult:
 
 
 def _utcnow() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # V1: we never evaluate SCP or PERMISSION_BOUNDARY
@@ -185,7 +188,7 @@ _DEFAULT_REMEDIATION = RemediationStep(
 
 def _generate_narrative(
     pattern_id: str,
-    attack_path: list,
+    attack_path: list[Any],
     analyzed_arn: str,
 ) -> str:
     """
@@ -193,7 +196,6 @@ def _generate_narrative(
     References actual ARNs and role names from the attack path.
     """
     identity_name = analyzed_arn.split("/")[-1]
-    target = attack_path[-1].target_arn.split("/")[-1] if attack_path else "ADMIN_TERMINAL"
 
     _narratives: dict[str, str] = {
         "passrole_lambda": (
@@ -295,7 +297,7 @@ def _generate_narrative(
     )
 
 
-def _derive_pattern_id(path: "AttackPath") -> str:
+def _derive_pattern_id(path: AttackPath) -> str:
     """
     Return pattern_id from the first escalation edge.
     Prefers matched_pattern_id stored on the edge; falls back to edge_type reverse-map.
@@ -309,7 +311,7 @@ def _derive_pattern_id(path: "AttackPath") -> str:
     return "unknown_escalation"
 
 
-def _scp_context(node: Optional["IdentityNode"], arn: str) -> EvalContext:
+def _scp_context(node: IdentityNode | None, arn: str) -> EvalContext:
     """Principal context (plus any user-supplied --context) for SCP condition evaluation."""
     return context_for_identity(
         arn,
@@ -326,10 +328,10 @@ def _path_to_finding(
     pattern_id: str,
     detected_at: str,
     denied_apis: list[str] | None = None,
-    source_node: Optional["IdentityNode"] = None,
-) -> Optional[Finding]:
+    source_node: IdentityNode | None = None,
+) -> Finding | None:
     """Convert an AttackPath from the graph into a Finding."""
-    from .findings import AttackStep, PolicyStatementRef, EvidenceRecord
+    from .findings import AttackStep, EvidenceRecord, PolicyStatementRef
 
     # Determine finding type
     if pattern_id == "cross_account_assume_role":
@@ -457,8 +459,8 @@ def _path_to_finding(
                 f"or may not have escalation paths."
             ),
             impact_if_wrong=(
-                f"If the target role has admin permissions or its own escalation paths, "
-                f"the actual blast radius is higher than reported."
+                "If the target role has admin permissions or its own escalation paths, "
+                "the actual blast radius is higher than reported."
             ),
             affects_confidence=True,
         ))
@@ -559,12 +561,12 @@ _CROSS_SERVICE_PATTERNS = {
 
 
 def _validate_findings_with_resources(
-    findings: list,
-    profile: Optional[str],
+    findings: list[Any],
+    profile: str | None,
     regions: list[str],
     account_id: str,
     detected_at: str,
-) -> list:
+) -> list[Any]:
     """
     For cross-service escalation findings, validate against real resources.
     Downgrades confidence to THEORETICAL if no targets exist; adds confirmation if they do.
@@ -631,7 +633,6 @@ def _validate_findings_with_resources(
                 "ec2_modify_instance_attribute": "EC2 instances with admin instance profiles",
                 "ec2_replace_iam_instance_profile": "EC2 instances with admin instance profiles",
             }.get(finding.pattern_id, "admin execution resources")
-            from .findings import AssumptionRecord as AR
             new_assumption = AssumptionRecord(
                 category=AssumptionCategory.CONDITION_NOT_EVALUATED,
                 description=(
@@ -654,15 +655,16 @@ def _validate_findings_with_resources(
 def analyze(
     arn: str,
     region: str = "us-east-1",
-    profile: Optional[str] = None,
+    profile: str | None = None,
     max_hops: int = 5,
     min_confidence: float = 0.1,
-    audit_file: Optional[str] = None,
-    scp_file: Optional[str] = None,
-    regions: Optional[list[str]] = None,
+    audit_file: str | None = None,
+    scp_file: str | None = None,
+    regions: list[str] | None = None,
     resource_policies: bool = False,
     auto_collect_scps: bool = True,
     show_suppressed: bool = False,
+    snapshot_file: str | None = None,
 ) -> FindingSet:
     """
     Run a complete IAM blast-radius analysis on the given ARN.
@@ -671,13 +673,14 @@ def analyze(
     Returns a FindingSet.
     If audit_file is set, writes an API call audit trail to that path.
     """
+    arn = normalize_identity_arn(arn)      # raises InvalidIdentityArnError before any AWS call
     run_id = str(uuid.uuid4())
     started_at = _utcnow()
     account_id = arn.split(":")[4] if ":" in arn else ""
 
     patterns = load_builtin_patterns()
 
-    audit: Optional[AuditTrail] = None
+    audit: AuditTrail | None = None
     if audit_file:
         audit = AuditTrail(run_id=run_id, started_at=started_at)
 
@@ -704,6 +707,10 @@ def analyze(
 
     graph, denied_apis = collect(arn, profile=profile, region=region, audit=audit,
                                   resource_policies=resource_policies)
+    if snapshot_file:
+        # Replay later with: trustblast analyze ARN --from-snapshot FILE
+        from .snapshot import save_snapshot
+        save_snapshot(graph, arn, account_id, snapshot_file)
 
     pf = PathFinder()
     paths = pf.find_paths(
@@ -790,12 +797,12 @@ def analyze(
     return finding_set
 
 
-def _build_identity_metadata(node: Optional[Any]) -> dict:
+def _build_identity_metadata(node: Any | None) -> dict[str, Any]:
     """Extract identity metadata from a graph node for display in FindingSet."""
     if node is None:
         return {}
     from .domain import NodeType
-    meta: dict = {
+    meta: dict[str, Any] = {
         "node_type": node.node_type.value,
         "name":      node.name,
         "is_admin":  node.is_admin,
@@ -847,7 +854,8 @@ _NOTABLE_ACTIONS: dict[str, str] = {
     # Lateral movement enablers (not full escalation)
     "sts:assumerole":                   "can assume specific IAM roles (check resource scope)",
     "sts:assumerolewebidentity":        "can assume roles via web identity federation",
-    "iam:passrole":                     "can pass IAM roles to AWS services (check resource scope — key escalation component)",
+    "iam:passrole":                     ("can pass IAM roles to AWS services "
+                                         "(check resource scope — key escalation component)"),
     # Dangerous writes
     "s3:putobject":                     "can write to S3 buckets — data integrity / supply chain risk",
     "s3:deleteobject":                  "can delete S3 objects — data destruction risk",
@@ -882,7 +890,8 @@ _NOTABLE_ACTIONS: dict[str, str] = {
     "eks:listclusters":                 "can enumerate EKS clusters",
     # Identity and auth
     "iam:simulateprincipalpolicy":      "can test what permissions an identity has — escalation planning",
-    "iam:getaccountauthorizationdetails": "can dump ALL IAM policies, roles, users in one call — most comprehensive recon action",
+    "iam:getaccountauthorizationdetails": ("can dump ALL IAM policies, roles, users in one call "
+                                         "— most comprehensive recon action"),
     "iam:getaccountsummary":            "can read high-level account IAM statistics",
     "iam:listinstanceprofiles":         "can enumerate EC2 instance profiles — PassRole target discovery",
     "iam:listgroups":                   "can enumerate IAM groups",
@@ -927,14 +936,17 @@ _NOTABLE_ACTIONS: dict[str, str] = {
     "iot:createtopicrule":              "can create IoT rules that trigger admin Lambda functions",
     "greengrass:createdeployment":      "can deploy code to IoT Greengrass devices",
     # AI/ML
-    "sagemaker:createpresignednotebookinstanceurl": "can get direct URL to running notebook with attached IAM role — CRITICAL",
-    "bedrock:invokemodel":              "can invoke AI models — may enable prompt injection or data exfiltration via model",
+    "sagemaker:createpresignednotebookinstanceurl": ("can get direct URL to running notebook with "
+                                                      "attached IAM role — CRITICAL"),
+    "bedrock:invokemodel":              ("can invoke AI models — may enable prompt injection "
+                                    "or data exfiltration via model"),
     "comprehend:startentitiesdetectionjob": "can start Comprehend jobs with admin data access role",
     # Organizations and accounts
     "organizations:createaccount":      "can create new AWS accounts in the organization",
     "organizations:inviteaccounttoorganization": "can invite external accounts — trust expansion",
     "organizations:enablepolicytype":   "can enable new SCP/ABAC policy types in organization",
-    "s3:putbucketpolicy":               "can modify S3 bucket policies — enables data exfiltration without IAM escalation",
+    "s3:putbucketpolicy":               ("can modify S3 bucket policies — enables data "
+                                   "exfiltration without IAM escalation"),
 }
 
 _READ_PREFIXES = frozenset({
@@ -943,7 +955,7 @@ _READ_PREFIXES = frozenset({
 })
 
 
-def _build_permission_summary(node: Any) -> dict:
+def _build_permission_summary(node: Any) -> dict[str, Any]:
     """
     Analyze effective_permissions and return a structured summary:
     - actions_by_service: dict[service -> list[action]]
@@ -998,7 +1010,7 @@ def _build_permission_summary(node: Any) -> dict:
 
     # Notable permissions — high-risk single actions worth flagging
     if has_full_wildcard:
-        notable: list[dict] = [{
+        notable: list[dict[str, Any]] = [{
             "action":      "*",
             "description": "Full admin wildcard — all actions available",
             "present":     True,
@@ -1020,10 +1032,10 @@ def _build_permission_summary(node: Any) -> dict:
     # when some but not all individual requirements are present.
     from .patterns import load_builtin_patterns
     patterns = load_builtin_patterns()
-    partial_matches: list[dict] = []
+    partial_matches: list[dict[str, Any]] = []
     for pattern in patterns:
         # Collect all individual requirements across all steps
-        all_reqs: list = []
+        all_reqs: list[Any] = []
         for step in pattern.steps:
             for req in step.requirements:
                 all_reqs.append(req)
@@ -1078,15 +1090,19 @@ def _build_permission_summary(node: Any) -> dict:
 def analyze_graph(
     arn: str,
     graph: IdentityGraph,
-    patterns: Optional[list[EscalationPattern]] = None,
+    patterns: list[EscalationPattern] | None = None,
     max_hops: int = 5,
     min_confidence: float = 0.1,
     show_suppressed: bool = False,
+    scp_file: str | None = None,
 ) -> FindingSet:
     """
-    Analyze a pre-built IdentityGraph.
-    Used by tests to avoid live AWS calls.
+    Analyze a pre-built IdentityGraph (a saved snapshot, or a graph built by a test).
+    No AWS calls. `scp_file` applies an SCP JSON file to the replayed findings.
     """
+    arn = normalize_identity_arn(arn)
+    if graph.get_node(arn) is None:
+        raise IdentityNotFoundError(f"{arn} is not in this graph/snapshot, so nothing can be analyzed.")
     run_id = str(uuid.uuid4())
     started_at = _utcnow()
     account_id = arn.split(":")[4] if ":" in arn else ""
@@ -1106,6 +1122,11 @@ def analyze_graph(
     # Get source node for credential/service-role annotations
     source_node = graph.get_node(arn)
 
+    scp_evaluator = None
+    if scp_file:
+        from .scp import SCPEvaluator
+        scp_evaluator = SCPEvaluator.from_file(scp_file)
+
     findings = []
     for path in paths:
         pattern_id = _derive_pattern_id(path)
@@ -1118,6 +1139,8 @@ def analyze_graph(
             denied_apis=[],
             source_node=source_node,
         )
+        if finding is not None and scp_evaluator is not None:
+            finding = scp_evaluator.annotate_finding(finding, ctx=_scp_context(source_node, arn))
         if finding is not None:
             findings.append(finding)
 
@@ -1163,31 +1186,32 @@ def analyze_graph(
 
 
 def scan_account(
-    profile: Optional[str] = None,
+    profile: str | None = None,
     region: str = "us-east-1",
     max_hops: int = 5,
     min_confidence: float = 0.1,
-    audit_file: Optional[str] = None,
-    scp_file: Optional[str] = None,
-    regions: Optional[list[str]] = None,
+    audit_file: str | None = None,
+    scp_file: str | None = None,
+    regions: list[str] | None = None,
     resource_policies: bool = True,
     auto_collect_scps: bool = True,
     show_suppressed: bool = False,
-    snapshot_file: Optional[str] = None,
+    snapshot_file: str | None = None,
     workers: int = 6,
-    progress_callback: Optional[Any] = None,
-) -> "AccountScanResult":
+    progress_callback: Any | None = None,
+    scp_docs: list[dict[str, Any]] | None = None,
+) -> AccountScanResult:
     """
     Analyze ALL identities in the account for escalation paths.
     Returns AccountScanResult with per-identity findings sorted by blast radius score.
     """
-    from .collector import collect_account
     from .audit import AuditTrail
+    from .collector import collect_account
 
     run_id = str(uuid.uuid4())
     started_at = _utcnow()
 
-    audit: Optional[AuditTrail] = None
+    audit: AuditTrail | None = None
     if audit_file:
         audit = AuditTrail(run_id=run_id, started_at=started_at)
 
@@ -1195,6 +1219,10 @@ def scan_account(
     if scp_file:
         from .scp import SCPEvaluator
         scp_evaluator = SCPEvaluator.from_file(scp_file)
+    elif scp_docs:
+        # Already collected by the caller (scan-org reads them with the management credentials).
+        from .scp import SCPEvaluator
+        scp_evaluator = SCPEvaluator.from_data(scp_docs)
 
     graph, denied_apis = collect_account(profile=profile, region=region, audit=audit,
                                           resource_policies=resource_policies,

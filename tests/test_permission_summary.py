@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
-from trustblast.analyzer import _build_permission_summary, _build_identity_metadata
+from trustblast.analyzer import _build_identity_metadata, _build_permission_summary
 from trustblast.domain import NodeType, Permission
 from trustblast.graph import IdentityNode
-
 
 # ---------------------------------------------------------------------------
 # Helpers

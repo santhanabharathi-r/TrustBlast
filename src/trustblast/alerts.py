@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
-import urllib.request
 import urllib.error
-from typing import Any, Optional
+import urllib.request
+from datetime import UTC
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,6 @@ def send_slack_alert(
     Returns True on success.
     Uses Slack's legacy attachment format (compatible with all workspaces).
     """
-    from .diff import ScanDiff
 
     sev = diff.severity_summary
     emoji = SEVERITY_EMOJI.get(sev, "⚪")
@@ -53,7 +53,7 @@ def send_slack_alert(
 
     title = f"{emoji} trustblast: {len(diff.new_findings)} new escalation path(s) detected"
     if not diff.has_regressions:
-        title = f"✅ trustblast: scan complete — no new findings"
+        title = "✅ trustblast: scan complete — no new findings"
 
     # Build fields
     fields = [
@@ -66,7 +66,9 @@ def send_slack_alert(
     # Top new findings
     text_lines = []
     for f in diff.new_findings[:5]:
-        text_lines.append(f"• `{f.identity_name}` — `{f.pattern_id}` [{f.confidence_level}]")
+        text_lines.append(
+            f"• `{f.identity_name}` — `{f.pattern_id}` [{f.severity}, {f.confidence_level} confidence]"
+        )
     if len(diff.new_findings) > 5:
         text_lines.append(f"... and {len(diff.new_findings) - 5} more")
 
@@ -109,6 +111,7 @@ def send_generic_webhook(
             {
                 "identity": f.identity_name,
                 "pattern":  f.pattern_id,
+                "severity": f.severity,
                 "confidence_level": f.confidence_level,
                 "confidence": f.confidence,
                 "finding_id": f.finding_id,
@@ -121,7 +124,7 @@ def send_generic_webhook(
     return _post_webhook(webhook_url, payload)
 
 
-def _post_webhook(url: str, payload: dict) -> bool:
+def _post_webhook(url: str, payload: dict[str, Any]) -> bool:
     try:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -143,5 +146,5 @@ def _post_webhook(url: str, payload: dict) -> bool:
 
 
 def _utc_timestamp() -> int:
-    from datetime import datetime, timezone
-    return int(datetime.now(timezone.utc).timestamp())
+    from datetime import datetime
+    return int(datetime.now(UTC).timestamp())

@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
+
 from botocore.exceptions import ClientError
 
-import pytest
-
-from trustblast.graph import IdentityNode
-from trustblast.domain import NodeType
+from trustblast.analyzer import analyze_graph
 from trustblast.collector import _enrich_user_credentials
-from trustblast.analyzer import analyze_graph, _path_to_finding
-from trustblast.graph import IdentityGraph, PermissionEdge
-from trustblast.domain import EdgeType, ConfidenceLevelEnum
+from trustblast.domain import ConfidenceLevelEnum, EdgeType, NodeType
+from trustblast.graph import IdentityGraph, IdentityNode, PermissionEdge
 
 
 def _make_user_node(
@@ -127,8 +124,8 @@ def test_mfa_enabled_detected():
 # 7. User with no active credentials should have findings noted as requiring re-enablement
 def test_user_no_credentials_no_active_paths():
     """User with no access keys and no console password gets an assumption in findings."""
-    from trustblast.graph import IdentityGraph, PermissionEdge, ADMIN_TERMINAL_ID
-    from trustblast.domain import Permission, EdgeType, ConfidenceLevelEnum
+    from trustblast.domain import Permission
+    from trustblast.graph import ADMIN_TERMINAL_ID
 
     arn = "arn:aws:iam::123456789012:user/alice"
     graph = IdentityGraph()

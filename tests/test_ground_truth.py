@@ -9,17 +9,14 @@ Detection rate is tracked at the bottom of this file.
 
 from __future__ import annotations
 
-import pytest
-
+from trustblast.analyzer import analyze_graph
 from trustblast.collector import _build_escalation_edges, _trust_policy_allows
-from trustblast.domain import ConfidenceLevelEnum, EdgeType, FindingType, NodeType, Permission
+from trustblast.domain import EdgeType, FindingType, NodeType, Permission
 from trustblast.graph import (
     ADMIN_TERMINAL_ID,
     IdentityGraph,
     IdentityNode,
-    PermissionEdge,
 )
-from trustblast.analyzer import analyze_graph
 from trustblast.patterns import load_builtin_patterns
 
 ACCOUNT_ID = "123456789012"
@@ -287,6 +284,7 @@ def test_scenario_assume_role_blocked_by_trust():
             for step in f.attack_path
         )
     ]
+    assert admin_findings == [], "RoleA has no path to admin of its own"
     # There should be no multi-hop path via role_b since the edge was blocked
     role_b_via_findings = [
         f for f in fs.findings
@@ -391,7 +389,7 @@ def test_trust_policy_allows_account_root():
 
 def test_trust_policy_blocks_wrong_principal():
     source_arn = f"arn:aws:iam::{ACCOUNT_ID}:role/source-role"
-    other_arn = f"arn:aws:iam::999999999999:role/other-role"
+    other_arn = "arn:aws:iam::999999999999:role/other-role"
     trust_doc = {
         "Statement": [{
             "Effect": "Allow",

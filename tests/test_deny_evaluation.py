@@ -5,8 +5,6 @@ Verifies that Deny statements override Allow statements per IAM evaluation logic
 
 from __future__ import annotations
 
-import pytest
-
 from trustblast.collector import _apply_deny_filter, _build_escalation_edges
 from trustblast.domain import NodeType, Permission
 from trustblast.graph import IdentityGraph, IdentityNode
@@ -148,11 +146,11 @@ def test_deny_full_admin_blocks_iam():
     # The wildcard * allow is blocked for iam: by the deny (both directions match)
     # iam:AttachRolePolicy and iam:CreatePolicyVersion are also blocked
     # The * allow is blocked because _action_matches("*", "iam:*") is True
-    blocked_actions = {"iam:AttachRolePolicy", "iam:CreatePolicyVersion", "*"}
     result_actions = {p.action for p in result}
     # All iam:* perms should be gone
     assert "iam:AttachRolePolicy" not in result_actions
     assert "iam:CreatePolicyVersion" not in result_actions
+    assert "*" not in result_actions
 
 
 def test_multi_policy_deny():

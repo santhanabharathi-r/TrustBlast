@@ -6,14 +6,12 @@ No networkx dependency — pure Python adjacency lists.
 
 from __future__ import annotations
 
-import threading
-
 import json
+import threading
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from .domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission
-
 
 # ---------------------------------------------------------------------------
 # Node / Edge types
@@ -34,9 +32,9 @@ class IdentityNode:
     attached_policy_arns:  list[str]   = field(default_factory=list)
     tags:                  dict[str, str] = field(default_factory=dict)
     is_admin:              bool         = False
-    permission_boundary_arn:        Optional[str] = None
+    permission_boundary_arn:        str | None = None
     permission_boundary_evaluated:  bool          = False
-    trust_policy:          Optional[dict] = None
+    trust_policy:          dict[str, Any] | None = None
     # IAM User credential fields (populated only for USER nodes)
     has_active_access_key:  bool       = False
     access_key_count:       int        = 0
@@ -93,7 +91,7 @@ class IdentityNode:
         }
 
     @staticmethod
-    def _perm_from_dict(p: dict[str, Any]) -> "Permission":
+    def _perm_from_dict(p: dict[str, Any]) -> Permission:
         return Permission(
             action=p["action"],
             resource=p["resource"],
@@ -111,7 +109,7 @@ class IdentityNode:
         )
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "IdentityNode":
+    def from_dict(cls, d: dict[str, Any]) -> IdentityNode:
         perms = [cls._perm_from_dict(p) for p in d.get("effective_permissions", [])]
         denied = [cls._perm_from_dict(p) for p in d.get("denied_permissions", [])]
         return cls(
@@ -154,7 +152,7 @@ class PermissionEdge:
     scp_unresolved:     bool = False
     conditions:         list[str] = field(default_factory=list)  # unevaluated conditions
     policy_arns:        list[str] = field(default_factory=list)  # source policies
-    evidence_refs:      list[dict] = field(default_factory=list) # serialized Permission dicts
+    evidence_refs:      list[dict[str, Any]] = field(default_factory=list) # serialized Permission dicts
     matched_pattern_id: str = ""   # escalation pattern that created this edge
 
     def __post_init__(self) -> None:
@@ -180,7 +178,7 @@ class PermissionEdge:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "PermissionEdge":
+    def from_dict(cls, d: dict[str, Any]) -> PermissionEdge:
         obj = cls(
             edge_id=d["edge_id"],
             source_node_id=d["source_node_id"],
@@ -260,7 +258,7 @@ class IdentityGraph:
         with self._lock:
             self._add_node_internal(node)
 
-    def normalize_order(self, preferred: Optional[list[str]] = None) -> None:
+    def normalize_order(self, preferred: list[str] | None = None) -> None:
         """
         Make iteration order independent of collection order (threads finish in any order):
         ADMIN_TERMINAL first, then `preferred` node ids in the given order, then the rest sorted;
@@ -298,7 +296,7 @@ class IdentityGraph:
         self._adj[src].append(edge)
         self._radj[dst].append(edge)
 
-    def get_node(self, node_id: str) -> Optional[IdentityNode]:
+    def get_node(self, node_id: str) -> IdentityNode | None:
         return self._nodes.get(node_id)
 
     def get_edges_from(self, node_id: str) -> list[PermissionEdge]:
@@ -311,7 +309,7 @@ class IdentityGraph:
         return list(self._nodes.keys())
 
     def mark_admin_terminal(
-        self, node_id: str, reason: str = "", grants: Optional[list[dict]] = None
+        self, node_id: str, reason: str = "", grants: list[dict[str, Any]] | None = None
     ) -> None:
         """
         Mark a node as having admin access by adding a HAS_POLICY edge to ADMIN_TERMINAL.
@@ -406,7 +404,7 @@ class IdentityGraph:
         }
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "IdentityGraph":
+    def from_dict(cls, d: dict[str, Any]) -> IdentityGraph:
         g = cls()
         for nd in d.get("nodes", []):
             node = IdentityNode.from_dict(nd)
@@ -424,5 +422,5 @@ class IdentityGraph:
         return json.dumps(self.to_dict(), indent=2)
 
     @classmethod
-    def from_json(cls, s: str) -> "IdentityGraph":
+    def from_json(cls, s: str) -> IdentityGraph:
         return cls.from_dict(json.loads(s))

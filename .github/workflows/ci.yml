@@ -17,11 +17,8 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install -e ".[dev]"
       - run: pytest -q --cov=trustblast --cov-report=term
-      # Lint/type gates are advisory until existing debt is cleared (see CHANGELOG).
-      - run: ruff check src tests
-        continue-on-error: true
+      - run: ruff check src tests benchmarks scripts
       - run: mypy src
-        continue-on-error: true
   wheel-smoke:
     runs-on: ubuntu-latest
     steps:

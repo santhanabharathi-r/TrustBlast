@@ -12,9 +12,13 @@ Handles both:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
+
+from .export import severity_for_pattern
+
+_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 
 @dataclass
@@ -27,6 +31,7 @@ class FindingChange:
     confidence_level: str
     title:         str
     finding_type:  str
+    severity:      str = "MEDIUM"   # of the pattern: CRITICAL/HIGH/MEDIUM/LOW (not the confidence)
 
 
 @dataclass
@@ -68,19 +73,20 @@ class ScanDiff:
 
     @property
     def severity_summary(self) -> str:
-        """CRITICAL/HIGH/MEDIUM/LOW/NONE based on new findings."""
-        mc = self.max_new_confidence
-        if mc >= 0.85:
-            return "CRITICAL"
-        if mc >= 0.50:
-            return "HIGH"
-        if mc >= 0.20:
-            return "MEDIUM"
-        if mc > 0.0:
-            return "LOW"
-        return "NONE"
+        """Highest pattern severity among the new findings: CRITICAL/HIGH/MEDIUM/LOW, or NONE."""
+        if not self.new_findings:
+            return "NONE"
+        return max((f.severity for f in self.new_findings), key=lambda s: _RANK.get(s, 0))
 
-    def to_dict(self) -> dict:
+    def at_or_above(self, min_severity: str | None) -> ScanDiff:
+        """Copy of this diff keeping only new findings at or above `min_severity`."""
+        if not min_severity:
+            return self
+        floor = _RANK[min_severity.upper()]
+        kept = [f for f in self.new_findings if _RANK.get(f.severity, 0) >= floor]
+        return replace(self, new_findings=kept)
+
+    def to_dict(self) -> dict[str, Any]:
         return {
             "baseline_file":  self.baseline_file,
             "current_file":   self.current_file,
@@ -104,7 +110,7 @@ class ScanDiff:
         }
 
 
-def _finding_change_dict(f: FindingChange) -> dict:
+def _finding_change_dict(f: FindingChange) -> dict[str, Any]:
     return {
         "finding_id":    f.finding_id,
         "arn":           f.arn,
@@ -112,11 +118,12 @@ def _finding_change_dict(f: FindingChange) -> dict:
         "pattern_id":    f.pattern_id,
         "confidence":    f.confidence,
         "confidence_level": f.confidence_level,
+        "severity":      f.severity,
         "title":         f.title,
     }
 
 
-def _score_change_dict(s: ScoreChange) -> dict:
+def _score_change_dict(s: ScoreChange) -> dict[str, Any]:
     return {
         "arn":           s.arn,
         "identity_name": s.identity_name,
@@ -128,7 +135,7 @@ def _score_change_dict(s: ScoreChange) -> dict:
     }
 
 
-def _detect_scan_type(data: dict) -> str:
+def _detect_scan_type(data: dict[str, Any]) -> str:
     """Detect if JSON is a FindingSet (single) or AccountScanResult (account)."""
     if "findings" in data and "analyzed_arn" in data:
         return "single"
@@ -137,7 +144,7 @@ def _detect_scan_type(data: dict) -> str:
     raise ValueError("Unrecognized scan file format. Expected FindingSet or AccountScanResult.")
 
 
-def _extract_findings_from_single(data: dict) -> dict[str, dict]:
+def _extract_findings_from_single(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Extract {finding_id: finding_dict} from a FindingSet."""
     arn = data.get("analyzed_arn", "unknown")
     identity_name = arn.split("/")[-1]
@@ -152,11 +159,12 @@ def _extract_findings_from_single(data: dict) -> dict[str, dict]:
             "confidence_level": f.get("confidence", {}).get("level", ""),
             "title": f.get("title", ""),
             "finding_type": f.get("finding_type", ""),
+            "severity": severity_for_pattern(f.get("pattern_id", "unknown")),
         }
     return result
 
 
-def _extract_findings_from_account(data: dict) -> dict[str, dict]:
+def _extract_findings_from_account(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Extract {finding_id: finding_dict} from an AccountScanResult."""
     result = {}
     for identity in data.get("results", []):
@@ -172,11 +180,12 @@ def _extract_findings_from_account(data: dict) -> dict[str, dict]:
                 "confidence_level": f.get("confidence", {}).get("level", ""),
                 "title": f.get("title", ""),
                 "finding_type": f.get("finding_type", ""),
+                "severity": severity_for_pattern(f.get("pattern_id", "unknown")),
             }
     return result
 
 
-def _extract_scores_from_single(data: dict) -> dict[str, tuple[float, str]]:
+def _extract_scores_from_single(data: dict[str, Any]) -> dict[str, tuple[float, str]]:
     arn = data.get("analyzed_arn", "")
     return {
         arn: (
@@ -186,7 +195,7 @@ def _extract_scores_from_single(data: dict) -> dict[str, tuple[float, str]]:
     }
 
 
-def _extract_scores_from_account(data: dict) -> dict[str, tuple[float, str]]:
+def _extract_scores_from_account(data: dict[str, Any]) -> dict[str, tuple[float, str]]:
     result = {}
     for identity in data.get("results", []):
         arn = identity.get("arn", "")

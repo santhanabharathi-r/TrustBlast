@@ -6,8 +6,6 @@ passrole_* findings to only the relevant service.
 
 from __future__ import annotations
 
-import pytest
-
 from trustblast.collector import (
     _build_escalation_edges,
     _passrole_service_matches_pattern,

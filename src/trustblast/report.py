@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import html
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -269,8 +269,8 @@ def _esc(s: Any) -> str:
 
 
 def _badge(level: str) -> str:
-    l = str(level).upper()
-    return f'<span class="badge badge-{l}">{_esc(l)}</span>'
+    lv = str(level).upper()
+    return f'<span class="badge badge-{lv}">{_esc(lv)}</span>'
 
 
 def _score_bar(score: float, level: str) -> str:
@@ -295,7 +295,7 @@ def _level_for_score(score: float) -> str:
     return "MINIMAL"
 
 
-def _is_account_scan(data: dict) -> bool:
+def _is_account_scan(data: dict[str, Any]) -> bool:
     return "results" in data and "total_identities_analyzed" in data
 
 
@@ -309,7 +309,7 @@ def _format_ts(ts: str) -> str:
         return ts[:19]
 
 
-def _render_header(data: dict, is_account: bool) -> str:
+def _render_header(data: dict[str, Any], is_account: bool) -> str:
     if is_account:
         account_id = _esc(data.get("account_id", "unknown"))
         ts = _format_ts(data.get("scan_completed_at") or data.get("scan_started_at", ""))
@@ -339,10 +339,9 @@ def _render_header(data: dict, is_account: bool) -> str:
 """
 
 
-def _render_exec_summary_finding_set(data: dict) -> str:
+def _render_exec_summary_finding_set(data: dict[str, Any]) -> str:
     findings = data.get("findings", [])
     total = data.get("total_findings", len(findings))
-    suppressed = data.get("suppressed_findings_count", 0)
     score = data.get("blast_radius_score", 0.0)
     level = data.get("blast_radius_level", "") or _level_for_score(score)
     scan_complete = data.get("scan_complete", True)
@@ -397,7 +396,7 @@ def _render_exec_summary_finding_set(data: dict) -> str:
 """
 
 
-def _render_exec_summary_account(data: dict) -> str:
+def _render_exec_summary_account(data: dict[str, Any]) -> str:
     results = data.get("results", [])
     total_identities = data.get("total_identities_analyzed", 0)
     identities_with_findings = data.get("identities_with_findings", 0)
@@ -449,7 +448,7 @@ def _render_exec_summary_account(data: dict) -> str:
 """
 
 
-def _render_heatmap_account(data: dict) -> str:
+def _render_heatmap_account(data: dict[str, Any]) -> str:
     results = data.get("results", [])
     if not results:
         return '<div class="alert alert-ok">No identities with findings detected.</div>'
@@ -499,7 +498,7 @@ def _render_heatmap_account(data: dict) -> str:
 """
 
 
-def _render_heatmap_finding_set(data: dict) -> str:
+def _render_heatmap_finding_set(data: dict[str, Any]) -> str:
     analyzed_arn = data.get("analyzed_arn", "—")
     score = data.get("blast_radius_score", 0.0)
     level = data.get("blast_radius_level", "") or _level_for_score(score)
@@ -535,7 +534,7 @@ def _render_heatmap_finding_set(data: dict) -> str:
 """
 
 
-def _render_top_identities_account(data: dict, top_n: int = 10) -> str:
+def _render_top_identities_account(data: dict[str, Any], top_n: int = 10) -> str:
     results = data.get("results", [])
     if not results:
         return ""
@@ -555,12 +554,11 @@ def _render_top_identities_account(data: dict, top_n: int = 10) -> str:
         for f in findings:
             if not isinstance(f, dict):
                 continue
-            title = _esc(f.get("title", f.get("pattern_id", "—"))[:120])
+            title = _esc(str(f.get("title") or f.get("pattern_id") or "—")[:120])
             pattern = _esc(f.get("pattern_id", "—"))
             conf = f.get("confidence", {})
             conf_level = conf.get("level", "—") if isinstance(conf, dict) else "—"
             narrative = _esc((f.get("narrative", "") or "")[:200])
-            border_cls = f"score-{conf_level.lower()}"
             findings_html += f"""
 <div class="finding-mini" style="border-color:var(--{conf_level.lower()}-fg, var(--border));">
   <div class="title">{title}</div>
@@ -587,7 +585,7 @@ def _render_top_identities_account(data: dict, top_n: int = 10) -> str:
     return f"<h2>Top {len(top)} Highest-Risk Identities</h2>\n{cards}"
 
 
-def _render_top_identities_finding_set(data: dict) -> str:
+def _render_top_identities_finding_set(data: dict[str, Any]) -> str:
     analyzed_arn = data.get("analyzed_arn", "—")
     score = data.get("blast_radius_score", 0.0)
     level = data.get("blast_radius_level", "") or _level_for_score(score)
@@ -597,7 +595,7 @@ def _render_top_identities_finding_set(data: dict) -> str:
     for f in findings:
         if not isinstance(f, dict):
             continue
-        title = _esc(f.get("title", f.get("pattern_id", "—"))[:120])
+        title = _esc(str(f.get("title") or f.get("pattern_id") or "—")[:120])
         pattern = _esc(f.get("pattern_id", "—"))
         conf = f.get("confidence", {})
         conf_level = conf.get("level", "—") if isinstance(conf, dict) else "—"
@@ -627,7 +625,7 @@ def _render_top_identities_finding_set(data: dict) -> str:
     return f"<h2>Identity Analysis Detail</h2>\n{card}"
 
 
-def _render_all_findings_table(findings: list[dict]) -> str:
+def _render_all_findings_table(findings: list[dict[str, Any]]) -> str:
     if not findings:
         return '<div class="alert alert-ok"><strong>No escalation paths found.</strong> This identity has no privilege escalation vectors detected by the loaded patterns.</div>'
 
@@ -667,7 +665,7 @@ def _render_all_findings_table(findings: list[dict]) -> str:
 """
 
 
-def _render_notable_permissions(data: dict) -> str:
+def _render_notable_permissions(data: dict[str, Any]) -> str:
     meta = data.get("identity_metadata", {})
     if not meta:
         return ""
@@ -758,7 +756,7 @@ def _render_footer(generated_at: str) -> str:
 """
 
 
-def generate_html_report(scan_data: dict, output_path: str) -> None:
+def generate_html_report(scan_data: dict[str, Any], output_path: str) -> None:
     """
     Generate a self-contained HTML report from scan data.
 
@@ -766,11 +764,11 @@ def generate_html_report(scan_data: dict, output_path: str) -> None:
     or AccountScanResult dict (has 'results' + 'total_identities_analyzed').
     """
     is_account = _is_account_scan(scan_data)
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    generated_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
     # Collect all findings for the findings table
     if is_account:
-        all_findings: list[dict] = []
+        all_findings: list[dict[str, Any]] = []
         for r in scan_data.get("results", []):
             if isinstance(r, dict):
                 for f in r.get("findings", []):
@@ -816,7 +814,7 @@ def generate_html_report(scan_data: dict, output_path: str) -> None:
 # Anonymization
 # ---------------------------------------------------------------------------
 
-def anonymize_scan_data(data: dict) -> dict:
+def anonymize_scan_data(data: dict[str, Any]) -> dict[str, Any]:
     """
     Replace real AWS account IDs, ARNs, and identity names with generic placeholders.
     Returns a deep copy — original data is not modified.
@@ -827,7 +825,8 @@ def anonymize_scan_data(data: dict) -> dict:
       - ARNs → arn:aws:iam::XXXXXXXXXXXX:role/example-role-N
       - Identity names → example-role-N / example-user-N
     """
-    import re, copy
+    import copy
+    import re
 
     data = copy.deepcopy(data)
 
@@ -878,5 +877,6 @@ def anonymize_scan_data(data: dict) -> dict:
     # Re-serialize, replace, re-parse
     serialized = json.dumps(data)
     serialized = _replace_in_str(serialized, name_map)
-    return json.loads(serialized)
+    result: dict[str, Any] = json.loads(serialized)
+    return result
 

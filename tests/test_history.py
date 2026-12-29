@@ -4,15 +4,13 @@ Tests for trustblast.history — SQLite-backed scan history.
 
 from __future__ import annotations
 
-import time
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from trustblast.history import HistoryStore
-
 
 # ---------------------------------------------------------------------------
 # Minimal mock objects for tests
@@ -28,7 +26,7 @@ def _make_finding_set_dict(
     scanned_at: str | None = None,
 ) -> dict:
     if scanned_at is None:
-        scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        scanned_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     flist = []
     for i in range(findings):
         flist.append({
@@ -63,7 +61,7 @@ def _make_account_scan_dict(
     scanned_at: str | None = None,
 ) -> dict:
     if scanned_at is None:
-        scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        scanned_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     results = []
     for i in range(identities_with_findings):
         results.append({
@@ -107,7 +105,7 @@ def _make_finding_set_ns(
     blast_radius_level: str = "MEDIUM",
 ) -> SimpleNamespace:
     """Create a minimal FindingSet-like SimpleNamespace (Pydantic object substitute)."""
-    scanned_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    scanned_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     conf = SimpleNamespace(score=0.6, level=SimpleNamespace(value="MEDIUM"))
     flist = []
@@ -228,7 +226,7 @@ def test_trend_returns_data(tmp_path: Path) -> None:
     arn = "arn:aws:iam::123456789012:role/trend-role"
 
     # Insert scans at various points in the last 30 days
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for days_ago in [25, 15, 5]:
         ts = (now - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
         store.record_finding_set(
@@ -252,7 +250,7 @@ def test_compare_weeks(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path / "h.db")
     arn = "arn:aws:iam::123456789012:role/weekly-role"
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     # Insert one scan in each of the last 4 weeks
     for w in range(4):
         ts = (now - timedelta(weeks=w, days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -277,10 +275,9 @@ def test_history_auto_save_nonfatal(tmp_path: Path, monkeypatch) -> None:
     Even if HistoryStore raises an exception, the analyzer does not crash.
     We patch HistoryStore to raise and confirm analyze_graph still returns a FindingSet.
     """
-    import trustblast.analyzer as analyzer_mod
     from trustblast.analyzer import analyze_graph
-    from trustblast.graph import IdentityGraph, IdentityNode
     from trustblast.domain import NodeType
+    from trustblast.graph import IdentityGraph, IdentityNode
 
     # Patch HistoryStore to always raise
     class BrokenStore:
@@ -318,3 +315,26 @@ def test_record_finding_set_accepts_namespace(tmp_path: Path) -> None:
     scans = store.list_scans()
     assert len(scans) == 1
     assert scans[0]["blast_radius_score"] == pytest.approx(6.0)
+
+
+def test_compare_weeks_includes_a_scan_made_just_now(tmp_path: Path) -> None:
+    """A scan stamped in the same second as the comparison belongs to "This week"."""
+    store = HistoryStore(tmp_path / "h.db")
+    arn = "arn:aws:iam::123456789012:role/now-role"
+    now = datetime(2026, 12, 29, 21, 0, 0, tzinfo=UTC)
+    store.record_finding_set(_make_finding_set_dict(
+        run_id="r-now", analyzed_arn=arn, scanned_at="2026-12-29T21:00:00Z", blast_radius_score=4.0))
+    this_week = store.compare_weeks(analyzed_arn=arn, weeks=2, now=now)[-1]
+    assert this_week["week_label"] == "This week" and this_week["blast_radius_score"] == 4.0
+
+
+def test_compare_weeks_boundary_scan_counts_once(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path / "h.db")
+    arn = "arn:aws:iam::123456789012:role/edge-role"
+    now = datetime(2026, 12, 29, 21, 0, 0, tzinfo=UTC)
+    boundary = (now - timedelta(weeks=1)).strftime("%Y-%m-%dT%H:%M:%SZ")   # end of last week
+    store.record_finding_set(_make_finding_set_dict(
+        run_id="r-edge", analyzed_arn=arn, scanned_at=boundary, blast_radius_score=2.0))
+    weeks = store.compare_weeks(analyzed_arn=arn, weeks=3, now=now)
+    scored = [w["week_label"] for w in weeks if w.get("blast_radius_score") is not None]
+    assert scored == ["Week -1"]

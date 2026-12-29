@@ -12,13 +12,12 @@ can be reproduced offline after IAM state has changed.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .graph import IdentityGraph
-
 
 SNAPSHOT_FORMAT_VERSION = "1"
 
@@ -36,7 +35,7 @@ def save_snapshot(
     snapshot: dict[str, Any] = {
         "trustblast_version": __version__,
         "snapshot_format":   SNAPSHOT_FORMAT_VERSION,
-        "captured_at":       datetime.now(timezone.utc).isoformat(),
+        "captured_at":       datetime.now(UTC).isoformat(),
         "analyzed_arn":      arn,
         "account_id":        account_id,
         "graph":             graph.to_dict(),

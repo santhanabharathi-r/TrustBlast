@@ -14,9 +14,9 @@ Schema:
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 GLOBAL_HISTORY_DB = Path.home() / ".trustblast" / "history.db"
 LOCAL_HISTORY_DB = Path(".trustblast-history.db")
@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS idx_findings_arn   ON findings(identity_arn);
 """
 
 
-def _resolve_path(path: Optional[Path]) -> Path:
+def _resolve_path(path: Path | None) -> Path:
     if path is not None:
         return Path(path)
     if LOCAL_HISTORY_DB.exists():
@@ -70,12 +70,12 @@ def _resolve_path(path: Optional[Path]) -> Path:
     return GLOBAL_HISTORY_DB
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict:
+def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return dict(row)
 
 
 class HistoryStore:
-    def __init__(self, path: Optional[Path] = None) -> None:
+    def __init__(self, path: Path | None = None) -> None:
         self._path = _resolve_path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self._path))
@@ -134,6 +134,8 @@ class HistoryStore:
             ),
         )
         scan_id = cur.lastrowid
+        if scan_id is None:  # pragma: no cover - sqlite always sets it after an INSERT
+            raise RuntimeError("scan insert returned no row id")
 
         # Insert individual findings
         for f in findings:
@@ -241,6 +243,8 @@ class HistoryStore:
             ),
         )
         scan_id = cur.lastrowid
+        if scan_id is None:  # pragma: no cover - sqlite always sets it after an INSERT
+            raise RuntimeError("scan insert returned no row id")
 
         # Insert findings per identity result
         for r in results_list:
@@ -279,7 +283,9 @@ class HistoryStore:
                     conf_level = conf_level_raw.value if hasattr(conf_level_raw, "value") else str(conf_level_raw)
                     path_length = getattr(f, "path_length", 1)
                     finding_type_raw = getattr(f, "finding_type", "")
-                    finding_type = finding_type_raw.value if hasattr(finding_type_raw, "value") else str(finding_type_raw)
+                    finding_type = (
+                        finding_type_raw.value if hasattr(finding_type_raw, "value") else str(finding_type_raw)
+                    )
 
                 self._conn.execute(
                     """
@@ -301,13 +307,13 @@ class HistoryStore:
 
     def list_scans(
         self,
-        account_id: Optional[str] = None,
-        analyzed_arn: Optional[str] = None,
+        account_id: str | None = None,
+        analyzed_arn: str | None = None,
         limit: int = 20,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Return list of recent scans, newest first."""
         conditions = []
-        params: list = []
+        params: list[Any] = []
         if account_id:
             conditions.append("account_id = ?")
             params.append(account_id)
@@ -326,14 +332,14 @@ class HistoryStore:
 
     def trend(
         self,
-        analyzed_arn: Optional[str] = None,
-        account_id: Optional[str] = None,
+        analyzed_arn: str | None = None,
+        account_id: str | None = None,
         days: int = 30,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Return scan-level trend for an identity or account over N days."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         conditions = ["scanned_at >= ?"]
-        params: list = [cutoff]
+        params: list[Any] = [cutoff]
         if analyzed_arn:
             conditions.append("analyzed_arn = ?")
             params.append(analyzed_arn)
@@ -352,9 +358,9 @@ class HistoryStore:
         self,
         finding_id: str,
         days: int = 90,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Track a specific finding_id over time — when it appeared, disappeared."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = self._conn.execute(
             """
             SELECT f.*, s.scanned_at, s.scan_type, s.account_id
@@ -370,21 +376,24 @@ class HistoryStore:
 
     def compare_weeks(
         self,
-        account_id: Optional[str] = None,
-        analyzed_arn: Optional[str] = None,
+        account_id: str | None = None,
+        analyzed_arn: str | None = None,
         weeks: int = 4,
-    ) -> list[dict]:
-        """Compare most recent scan per week for the last N weeks."""
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Compare most recent scan per week for the last N weeks. `now` is for tests."""
         result = []
-        now = datetime.now(timezone.utc)
+        now = (now or datetime.now(UTC)).replace(microsecond=0)
         for w in range(weeks):
             week_end = now - timedelta(weeks=w)
             week_start = now - timedelta(weeks=w + 1)
             start_str = week_start.strftime("%Y-%m-%dT%H:%M:%SZ")
             end_str = week_end.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-            conditions = ["scanned_at >= ?", "scanned_at < ?"]
-            params: list = [start_str, end_str]
+            # (start, end]: a scan stamped in the same second as "now" belongs to this week, and a
+            # scan exactly on a boundary belongs to exactly one week.
+            conditions = ["scanned_at > ?", "scanned_at <= ?"]
+            params: list[Any] = [start_str, end_str]
             if account_id:
                 conditions.append("account_id = ?")
                 params.append(account_id)
@@ -420,9 +429,9 @@ class HistoryStore:
         self,
         analyzed_arn: str,
         days: int = 30,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Return blast_radius_score over time for an identity."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = self._conn.execute(
             """
             SELECT scanned_at, blast_radius_score, blast_radius_level, total_findings

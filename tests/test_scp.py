@@ -6,14 +6,10 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
-from trustblast.scp import SCPEvaluator, SCPDenyRule, _extract_policy_doc
 from trustblast.domain import (
     AssumptionCategory,
     ConfidenceLevelEnum,
     FindingType,
-    NodeType,
     PolicyType,
 )
 from trustblast.findings import (
@@ -25,7 +21,7 @@ from trustblast.findings import (
     PolicyStatementRef,
     RemediationStep,
 )
-
+from trustblast.scp import SCPEvaluator
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -293,7 +289,7 @@ def test_scp_from_organizations_format():
 # ---------------------------------------------------------------------------
 
 def test_scp_no_match_passthrough():
-    """SCP that doesn't match the finding's action → finding returned unchanged."""
+    """SCP that doesn't match the finding's action → same finding and score, but now marked SCP-checked."""
     doc = {
         "Version": "2012-10-17",
         "Statement": [
@@ -308,7 +304,7 @@ def test_scp_no_match_passthrough():
     original = _make_finding(action="iam:AttachRolePolicy", score=0.7)
     annotated = evaluator.annotate_finding(original)
 
-    # Should be identical (same finding_id, same confidence)
     assert annotated.finding_id == original.finding_id
     assert annotated.confidence.score == original.confidence.score
-    assert annotated.confidence.scp_evaluated == original.confidence.scp_evaluated
+    assert original.confidence.scp_evaluated is False
+    assert annotated.confidence.scp_evaluated is True

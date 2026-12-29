@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock
+
 from botocore.exceptions import ClientError
 
-import pytest
-
 from trustblast.resource_collector import (
-    AdminResource,
-    collect_admin_execution_resources,
-    _collect_lambda_functions,
     _collect_ec2_instances,
     _collect_ecs_task_definitions,
+    _collect_lambda_functions,
 )
 from trustblast.resource_policy_collector import (
-    collect_resource_policy_grants,
-    _extract_grants_for_principals,
     _collect_s3_bucket_policies,
+    _extract_grants_for_principals,
 )
 
 
