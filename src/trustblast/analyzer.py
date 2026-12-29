@@ -334,7 +334,9 @@ def _path_to_finding(
     # Determine finding type
     if pattern_id == "cross_account_assume_role":
         finding_type = FindingType.CROSS_ACCOUNT_ESCALATION
-    elif path.hops == 1:
+    elif path.hops == 1 and pattern_id == "direct_admin":
+        # Only an identity that already holds admin permissions is "direct admin". A one-hop path
+        # created by an escalation pattern (e.g. passrole_lambda) is still a privilege escalation.
         finding_type = FindingType.DIRECT_ADMIN
     else:
         finding_type = FindingType.PRIVILEGE_ESCALATION
@@ -1171,6 +1173,7 @@ def scan_account(
     resource_policies: bool = True,
     auto_collect_scps: bool = True,
     show_suppressed: bool = False,
+    snapshot_file: Optional[str] = None,
 ) -> "AccountScanResult":
     """
     Analyze ALL identities in the account for escalation paths.
@@ -1200,6 +1203,11 @@ def scan_account(
         if nid != "ADMIN_TERMINAL" and ":" in nid:
             account_id = nid.split(":")[4]
             break
+
+    if snapshot_file:
+        # Replay any identity later with: trustblast analyze ARN --from-snapshot FILE
+        from .snapshot import save_snapshot
+        save_snapshot(graph, "", account_id, snapshot_file)
 
     # Auto-collect SCPs if no scp_file and auto_collect_scps is enabled
     if scp_evaluator is None and auto_collect_scps and account_id:

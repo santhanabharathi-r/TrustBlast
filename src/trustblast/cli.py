@@ -656,17 +656,17 @@ def scan_account_cmd(
             resource_policies=resource_policies,
             auto_collect_scps=not no_auto_scp,
             show_suppressed=show_suppressed,
+            snapshot_file=save_snapshot,
         )
     except Exception as exc:
         console.print(f"[bold red]Error:[/] {exc}")
         sys.exit(1)
 
     if save_snapshot:
-        try:
-            # We don't have a direct graph handle here; note for future improvement
-            console.print(f"[dim]Note: --save-snapshot not yet supported for scan-account[/dim]")
-        except Exception as exc:
-            console.print(f"[yellow]Warning: could not save snapshot: {exc}[/yellow]")
+        console.print(
+            f"[dim]Snapshot saved to {save_snapshot}. Replay one identity offline with: "
+            f"trustblast analyze ARN --from-snapshot {save_snapshot}[/dim]"
+        )
 
     if output == "json":
         import json as _json

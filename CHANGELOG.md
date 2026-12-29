@@ -24,6 +24,13 @@
 - SCP Deny conditions are evaluated per principal (e.g. "deny unless caller is OrgAdmin") instead of always
   being treated as unknown.
 ### Fixed
+- **Roles and users with an IAM path** (e.g. AWS SSO roles under `/aws-reserved/sso.amazonaws.com/`) failed in
+  `analyze`: the whole path was sent to AWS as the entity name. The name is now the last ARN segment.
+- `scan-account --save-snapshot` printed "not supported". It now saves the account graph; replay one identity with
+  `trustblast analyze ARN --from-snapshot FILE`.
+- Admin findings now cite the policy that grants admin (e.g. `IAMFullAccess`) instead of "unknown".
+- A one-hop path created by an escalation pattern is `privilege_escalation`; `direct_admin` is reserved for identities
+  that already hold admin permissions. Note: `finding_id` values for such one-hop findings change.
 - `create_policy_version` no longer requires `iam:SetDefaultPolicyVersion`; `passrole_ec2` no longer requires
   `iam:AddRoleToInstanceProfile`.
 - IAM write actions whose Resource is an AWS-managed policy (or the wrong entity type) no longer count as usable.

@@ -282,8 +282,15 @@ class IdentityGraph:
     def node_ids(self) -> list[str]:
         return list(self._nodes.keys())
 
-    def mark_admin_terminal(self, node_id: str, reason: str = "") -> None:
-        """Mark a node as having admin access by adding a HAS_POLICY edge to ADMIN_TERMINAL."""
+    def mark_admin_terminal(
+        self, node_id: str, reason: str = "", grants: Optional[list[dict]] = None
+    ) -> None:
+        """
+        Mark a node as having admin access by adding a HAS_POLICY edge to ADMIN_TERMINAL.
+
+        `grants` are the permissions that make the node admin; they become the edge's evidence so
+        a finding can cite the exact policy (e.g. IAMFullAccess) instead of "unknown".
+        """
         node = self._nodes.get(node_id)
         if node is None:
             return
@@ -298,6 +305,8 @@ class IdentityGraph:
             confidence_level=ConfidenceLevelEnum.HIGH,
             scp_unresolved=False,
             conditions=[],           # no IAM conditions — this is confirmed admin access
+            policy_arns=[g["source"] for g in grants or [] if g.get("source")],
+            evidence_refs=list(grants or []),
             matched_pattern_id="direct_admin",
         )
         self.add_edge(edge)

@@ -68,7 +68,11 @@ def _parse_arn(arn: str) -> dict[str, str]:
         "account":   parts[4],
         "resource":  parts[5] if len(parts) > 5 else "",
         "resource_type": parts[5].split("/")[0] if "/" in parts[5] else parts[5],
-        "resource_name": "/".join(parts[5].split("/")[1:]) if "/" in parts[5] else "",
+        # IAM entity names cannot contain "/", so the name is the LAST segment. Anything between
+        # the type and the name is the entity's path (e.g. role/aws-reserved/sso.amazonaws.com/Name).
+        "resource_name": parts[5].rsplit("/", 1)[-1] if "/" in parts[5] else "",
+        "resource_path": "/" + "/".join(parts[5].split("/")[1:-1]) + "/"
+        if parts[5].count("/") > 1 else "/",
     }
 
 
@@ -298,7 +302,9 @@ def collect(
             continue
         result = checker.check(node)
         if result.is_admin:
-            graph.mark_admin_terminal(node_id, reason="; ".join(result.evidence))
+            graph.mark_admin_terminal(
+                node_id, reason="; ".join(result.evidence), grants=result.grants
+            )
 
     return graph, list(_access_denied_apis)
 
@@ -1803,6 +1809,8 @@ def collect_account(
             continue
         result = checker.check(node)
         if result.is_admin:
-            graph.mark_admin_terminal(node_id, reason="; ".join(result.evidence))
+            graph.mark_admin_terminal(
+                node_id, reason="; ".join(result.evidence), grants=result.grants
+            )
 
     return graph, list(_access_denied_apis)

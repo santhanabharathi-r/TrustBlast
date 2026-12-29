@@ -22,6 +22,9 @@ class AdminCheckResult:
     is_admin:   bool
     evidence:   list[str]  # policy names or ARNs that grant admin
     confidence: float
+    # Structured form of `evidence`: one dict per granting permission, shaped like the edge
+    # evidence_refs used elsewhere (source, action, resource, raw_statement, ...).
+    grants: list[dict] = field(default_factory=list)
 
 
 class AdminAccessChecker:
@@ -31,10 +34,13 @@ class AdminAccessChecker:
 
     def check(self, node: IdentityNode) -> AdminCheckResult:
         evidence: list[str] = []
+        grants: list[dict] = []
 
         # Check attached managed policies
         if self.ADMIN_POLICY_ARN in node.attached_policy_arns:
             evidence.append(self.ADMIN_POLICY_ARN)
+            grants.append({"source": self.ADMIN_POLICY_ARN, "action": "*", "resource": "*",
+                           "policy_type": "identity_managed", "source_api": "iam:ListAttachedRolePolicies"})
 
         # Check effective permissions for wildcard admin
         for perm in node.effective_permissions:
@@ -44,9 +50,18 @@ class AdminAccessChecker:
                 evidence.append(f"wildcard from {perm.source}")
             elif perm.action.lower() == "iam:*" and perm.resource == "*":
                 evidence.append(f"iam:* from {perm.source}")
+            else:
+                continue
+            grants.append({
+                "action": perm.action, "resource": perm.resource, "source": perm.source,
+                "statement_index": perm.statement_index, "raw_statement": perm.raw_statement,
+                "source_api": perm.source_api, "policy_type": perm.policy_type,
+                "policy_version_id": perm.policy_version_id, "retrieved_at": perm.retrieved_at,
+                "conditional_denies": perm.conditional_denies,
+            })
 
         if evidence:
-            return AdminCheckResult(is_admin=True, evidence=evidence, confidence=0.95)
+            return AdminCheckResult(is_admin=True, evidence=evidence, confidence=0.95, grants=grants)
         return AdminCheckResult(is_admin=False, evidence=[], confidence=0.0)
 
 
@@ -83,7 +98,9 @@ class PathFinder:
         result = checker.check(source_node)
         if result.is_admin:
             # Mark in graph and return direct path
-            graph.mark_admin_terminal(source_arn, reason="direct admin via permissions")
+            graph.mark_admin_terminal(
+                source_arn, reason="; ".join(result.evidence), grants=result.grants
+            )
             direct_paths = graph.find_admin_paths(source_arn, max_hops=1, min_confidence=min_confidence)
             if direct_paths:
                 return direct_paths
