@@ -3,8 +3,8 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![AWS Calls: Read-Only](https://img.shields.io/badge/AWS%20calls-read--only-green.svg)](#required-aws-permissions)
-[![CI](https://github.com/santhana/trustblast/actions/workflows/ci.yml/badge.svg)](https://github.com/santhana/trustblast/actions/workflows/ci.yml)
-[![Patterns](https://img.shields.io/badge/patterns-95%20escalation-orange.svg)](#escalation-patterns)
+[![CI](https://github.com/santhanabharathi-r/trustblast/actions/workflows/ci.yml/badge.svg)](https://github.com/santhanabharathi-r/trustblast/actions/workflows/ci.yml)
+[![Patterns](https://img.shields.io/badge/patterns-101%20escalation-orange.svg)](#escalation-patterns)
 [![Services](https://img.shields.io/badge/services-50%2B%20AWS-lightblue.svg)](#service-coverage)
 
 **AWS Identity Attack-Path Analysis Engine**
@@ -75,7 +75,8 @@ Never commit raw scan output to a public repository. The `.gitignore` in this re
 ## Why trustblast
 
 - **Every finding cites the exact policy statement** — verbatim JSON, `statement_index`, `policy_version_id`. Any finding is verifiable in under 2 minutes.
-- **Deny statements are evaluated.** `Allow: iam:*` combined with `Deny: iam:AttachRolePolicy` produces no finding for that action.
+- **Deny statements are evaluated**, including `NotAction`/`NotResource` and conditional Denies. `Allow: iam:*` combined with `Deny: iam:AttachRolePolicy` produces no finding for that action.
+- **IAM conditions are evaluated, not ignored.** A three-valued evaluator decides what it can and reports exactly which keys stayed unknown; `--context` lets you ask "what if the attacker has MFA / is on the corporate network?"
 - **`iam:PassedToService` evaluated deterministically.** `PassRole` scoped to `lambda.amazonaws.com` eliminates `passrole_ec2` entirely — not downgraded, removed.
 - **Trust policies validated.** An `ASSUME_ROLE` edge is only added when the target role's trust policy actually allows the source principal.
 - **`finding_id` is a deterministic SHA-256** of the path structure. Same infrastructure = same IDs across runs, branches, and team members. CI diffs work.
@@ -544,7 +545,7 @@ WantedBy=multi-user.target
 ## Installation
 
 ```bash
-git clone https://github.com/santhana/trustblast
+git clone https://github.com/santhanabharathi-r/trustblast
 cd trustblast
 pip install -e .
 ```
@@ -553,7 +554,7 @@ Development (tests, linting, type checking):
 
 ```bash
 pip install -e ".[dev]"
-pytest  # 262 tests, no live AWS required
+pytest  # 383 tests, no live AWS required
 ```
 
 ---
@@ -679,7 +680,6 @@ Continuously scan on a schedule and alert on new escalation paths. Saves each sc
 | `--region` | `us-east-1` | AWS region |
 | `--profile` | None | AWS CLI named profile |
 | `--scp-file` | None | SCP JSON file for evaluation |
-| `--audit-file` | None | Write API call audit trail |
 
 ### `trustblast history`
 
@@ -840,61 +840,85 @@ One panel per finding. Border color indicates confidence (red = HIGH, yellow = M
 
 ## Escalation Patterns
 
-trustblast ships **101 built-in patterns** across multiple categories. All patterns are YAML data in `src/trustblast/data/builtin.yaml` — new techniques require no code changes. Run `trustblast patterns list` for the full catalog.
+trustblast ships **101 built-in patterns** in 5 categories. All patterns are YAML data in `src/trustblast/data/builtin.yaml`; new techniques need no code (see [Adding Custom Patterns](#adding-custom-patterns)). The tables below are generated from that file by `python scripts/gen_pattern_docs.py`.
 
-### Direct IAM Manipulation (13 patterns)
+### Direct IAM Manipulation (24 patterns)
 
-| Pattern ID | Key Actions | Severity |
+| Pattern ID | Required actions | Severity |
 |---|---|---|
+| `create_policy_version` | `iam:CreatePolicyVersion` | CRITICAL |
 | `attach_policy` | `iam:AttachRolePolicy` | CRITICAL |
-| `attach_user_policy` | `iam:AttachUserPolicy` | CRITICAL |
+| `update_assume_role_policy` | `iam:UpdateAssumeRolePolicy` | CRITICAL |
 | `put_role_inline_policy` | `iam:PutRolePolicy` | CRITICAL |
 | `put_user_inline_policy` | `iam:PutUserPolicy` | CRITICAL |
-| `put_group_policy` | `iam:PutGroupPolicy` | CRITICAL |
-| `attach_group_policy` | `iam:AttachGroupPolicy` | CRITICAL |
-| `create_policy_version` | `iam:CreatePolicyVersion`, `iam:SetDefaultPolicyVersion` | CRITICAL |
-| `update_assume_role_policy` | `iam:UpdateAssumeRolePolicy` | CRITICAL |
+| `attach_user_policy` | `iam:AttachUserPolicy` | CRITICAL |
 | `create_login_profile` | `iam:CreateLoginProfile` | CRITICAL |
 | `update_login_profile` | `iam:UpdateLoginProfile` | CRITICAL |
 | `add_user_to_group` | `iam:AddUserToGroup` | CRITICAL |
+| `attach_group_policy` | `iam:AttachGroupPolicy` | CRITICAL |
+| `put_group_policy` | `iam:PutGroupPolicy` | CRITICAL |
 | `create_user_and_attach_policy` | `iam:CreateUser`, `iam:AttachUserPolicy` | CRITICAL |
 | `create_role_and_attach_policy` | `iam:CreateRole`, `iam:AttachRolePolicy` | CRITICAL |
+| `create_saml_provider` | `iam:CreateSAMLProvider` | CRITICAL |
+| `update_saml_provider` | `iam:UpdateSAMLProvider` | CRITICAL |
+| `create_oidc_provider` | `iam:CreateOpenIDConnectProvider` | CRITICAL |
+| `lakeformation_grant_permissions` | `lakeformation:GrantPermissions` | CRITICAL |
+| `organizations_create_account` | `organizations:CreateAccount` | CRITICAL |
+| `organizations_leave_org` | `organizations:LeaveOrganization` | CRITICAL |
+| `organizations_modify_policies` | `organizations:UpdatePolicy`, `organizations:DetachPolicy` | CRITICAL |
+| `iam_delete_virtual_mfa` | `iam:DeactivateMFADevice`, `iam:DeleteVirtualMFADevice` | HIGH |
+| `iam_detach_policy_remove_guardrails` | `iam:DetachRolePolicy`, `iam:DetachUserPolicy` | HIGH |
+| `set_default_policy_version` | `iam:SetDefaultPolicyVersion` | HIGH |
+| `iam_set_security_token_service_preferences` | `iam:SetSecurityTokenServicePreferences` | MEDIUM |
 
-### Credential Access (5 patterns)
+### Credential Access (9 patterns)
 
-| Pattern ID | Key Actions | Severity |
+| Pattern ID | Required actions | Severity |
 |---|---|---|
-| `create_access_key` | `iam:CreateAccessKey` | HIGH |
-| `update_access_key` | `iam:UpdateAccessKey` | HIGH |
 | `sagemaker_presigned_notebook_url` | `sagemaker:CreatePresignedNotebookInstanceUrl` | CRITICAL |
 | `sts_get_federation_token` | `sts:GetFederationToken` | CRITICAL |
+| `acm_export_private_key` | `acm:ExportCertificate` | CRITICAL |
+| `cognito_set_identity_pool_roles` | `cognito-identity:SetIdentityPoolRoles` | CRITICAL |
+| `create_access_key` | `iam:CreateAccessKey` | HIGH |
+| `update_access_key` | `iam:UpdateAccessKey` | HIGH |
 | `cognito_identity_unauthenticated` | `cognito-identity:GetId`, `cognito-identity:GetCredentialsForIdentity` | HIGH |
+| `redshift_get_credentials` | `redshift:GetClusterCredentials` | HIGH |
+| `lightsail_get_instance_access` | `lightsail:GetInstanceAccessDetails` | HIGH |
 
-### PassRole + Compute (28 patterns)
+### PassRole + Service Execution (41 patterns)
 
-| Pattern ID | Key Actions | Severity |
+| Pattern ID | Required actions | Severity |
 |---|---|---|
 | `passrole_lambda` | `iam:PassRole`, `lambda:CreateFunction`, `lambda:InvokeFunction` | CRITICAL |
 | `passrole_ec2` | `iam:PassRole`, `ec2:RunInstances` | CRITICAL |
 | `passrole_cloudformation` | `iam:PassRole`, `cloudformation:CreateStack` | CRITICAL |
 | `passrole_stepfunctions` | `iam:PassRole`, `states:CreateStateMachine`, `states:StartExecution` | CRITICAL |
 | `passrole_eventbridge` | `iam:PassRole`, `events:PutRule`, `events:PutTargets` | CRITICAL |
+| `passrole_codepipeline` | `iam:PassRole`, `codepipeline:CreatePipeline` | CRITICAL |
+| `passrole_rolesanywhere` | `iam:PassRole`, `rolesanywhere:CreateProfile` | CRITICAL |
+| `passrole_codestar` | `iam:PassRole`, `codestar:CreateProject` | CRITICAL |
+| `passrole_lambda_event_source` | `iam:PassRole`, `lambda:CreateFunction`, `lambda:CreateEventSourceMapping` | CRITICAL |
 | `passrole_ecs` | `iam:PassRole`, `ecs:RegisterTaskDefinition`, `ecs:RunTask` | HIGH |
-| `passrole_eks` | `iam:PassRole`, `eks:CreateNodegroup` | HIGH |
-| `passrole_emr` | `iam:PassRole`, `elasticmapreduce:RunJobFlow` | HIGH |
-| `passrole_glue` | `iam:PassRole`, `glue:CreateJob`, `glue:StartJobRun` | HIGH |
-| `passrole_glue_dev_endpoint` | `iam:PassRole`, `glue:CreateDevEndpoint` | HIGH |
 | `passrole_codebuild` | `iam:PassRole`, `codebuild:CreateProject`, `codebuild:StartBuild` | HIGH |
+| `passrole_glue` | `iam:PassRole`, `glue:CreateJob`, `glue:StartJobRun` | HIGH |
+| `passrole_sagemaker` | `iam:PassRole`, `sagemaker:CreateTrainingJob` | HIGH |
 | `passrole_batch` | `iam:PassRole`, `batch:RegisterJobDefinition`, `batch:SubmitJob` | HIGH |
+| `passrole_glue_dev_endpoint` | `iam:PassRole`, `glue:CreateDevEndpoint` | HIGH |
+| `passrole_datapipeline` | `iam:PassRole`, `datapipeline:CreatePipeline`, `datapipeline:PutPipelineDefinition`, `datapipeline:ActivatePipeline` | HIGH |
 | `passrole_apprunner` | `iam:PassRole`, `apprunner:CreateService` | HIGH |
 | `passrole_bedrock_agent` | `iam:PassRole`, `bedrock:CreateAgent` | HIGH |
-| `passrole_sagemaker` | `iam:PassRole`, `sagemaker:CreateTrainingJob` | HIGH |
-| `passrole_datapipeline` | `iam:PassRole`, `datapipeline:CreatePipeline`, `datapipeline:ActivatePipeline` | HIGH |
-| `passrole_appsync` | `iam:PassRole`, `appsync:CreateGraphqlApi` | HIGH |
+| `passrole_eks` | `iam:PassRole`, `eks:CreateNodegroup` | HIGH |
+| `passrole_emr` | `iam:PassRole`, `elasticmapreduce:RunJobFlow` | HIGH |
+| `passrole_firehose` | `iam:PassRole`, `firehose:CreateDeliveryStream` | HIGH |
+| `passrole_elasticbeanstalk` | `iam:PassRole`, `elasticbeanstalk:CreateEnvironment` | HIGH |
 | `passrole_redshift` | `iam:PassRole`, `redshift:CreateCluster` | HIGH |
 | `passrole_opensearch` | `iam:PassRole`, `es:CreateDomain` | HIGH |
-| `passrole_elasticbeanstalk` | `iam:PassRole`, `elasticbeanstalk:CreateEnvironment` | HIGH |
-| `passrole_firehose` | `iam:PassRole`, `firehose:CreateDeliveryStream` | HIGH |
+| `passrole_appsync` | `iam:PassRole`, `appsync:CreateGraphqlApi` | HIGH |
+| `passrole_mwaa` | `iam:PassRole`, `airflow:CreateEnvironment` | HIGH |
+| `passrole_ssm_automation` | `iam:PassRole`, `ssm:StartAutomationExecution` | HIGH |
+| `passrole_ses` | `iam:PassRole`, `ses:CreateReceiptRuleSet`, `ses:CreateReceiptRule` | HIGH |
+| `passrole_sagemaker_notebook` | `iam:PassRole`, `sagemaker:CreateNotebookInstance`, `sagemaker:CreatePresignedNotebookInstanceUrl` | HIGH |
+| `passrole_sagemaker_processing` | `iam:PassRole`, `sagemaker:CreateProcessingJob` | HIGH |
 | `passrole_transfer` | `iam:PassRole`, `transfer:CreateServer` | MEDIUM |
 | `passrole_quicksight` | `iam:PassRole`, `quicksight:CreateDataSource` | MEDIUM |
 | `passrole_mediaconvert` | `iam:PassRole`, `mediaconvert:CreateJob` | MEDIUM |
@@ -902,24 +926,38 @@ trustblast ships **101 built-in patterns** across multiple categories. All patte
 | `passrole_comprehend` | `iam:PassRole`, `comprehend:StartEntitiesDetectionJob` | MEDIUM |
 | `passrole_rekognition` | `iam:PassRole`, `rekognition:CreateStreamProcessor` | MEDIUM |
 | `passrole_lex` | `iam:PassRole`, `lex:CreateBot` | MEDIUM |
+| `passrole_dax` | `iam:PassRole`, `dax:CreateCluster` | MEDIUM |
+| `passrole_pinpoint` | `iam:PassRole`, `mobiletargeting:CreateCampaign` | MEDIUM |
+| `passrole_verified_permissions` | `iam:PassRole`, `verifiedpermissions:CreatePolicyStore` | MEDIUM |
+| `passrole_connect` | `iam:PassRole`, `connect:CreateInstance` | MEDIUM |
 
-### Cross-Service Lateral Movement (9 patterns)
+### Cross-Service Lateral Movement (19 patterns)
 
-| Pattern ID | Key Actions | Severity |
+| Pattern ID | Required actions | Severity |
 |---|---|---|
 | `lambda_update_function_code` | `lambda:UpdateFunctionCode` | CRITICAL |
 | `codecommit_git_push` | `codecommit:GitPush` | CRITICAL |
 | `ecr_put_image_supply_chain` | `ecr:InitiateLayerUpload`, `ecr:PutImage` | CRITICAL |
-| `secretsmanager_put_secret_value` | `secretsmanager:PutSecretValue` | HIGH |
-| `s3_put_bucket_policy` | `s3:PutBucketPolicy` | HIGH |
-| `kms_create_grant` | `kms:CreateGrant` | HIGH |
+| `route53_modify_records` | `route53:ChangeResourceRecordSets` | CRITICAL |
 | `ssm_send_command` | `ssm:SendCommand` | HIGH |
 | `ec2_modify_instance_attribute` | `ec2:ModifyInstanceAttribute`, `iam:PassRole` | HIGH |
 | `ec2_replace_iam_instance_profile` | `ec2:AssociateIamInstanceProfile`, `iam:PassRole` | HIGH |
+| `secretsmanager_put_secret_value` | `secretsmanager:PutSecretValue` | HIGH |
+| `s3_put_bucket_policy` | `s3:PutBucketPolicy` | HIGH |
+| `kms_create_grant` | `kms:CreateGrant` | HIGH |
+| `rds_snapshot_export` | `rds:CreateDBSnapshot`, `rds:StartExportTask`, `iam:PassRole` | HIGH |
+| `dynamodb_export_to_s3` | `dynamodb:ExportTableToPointInTime` | HIGH |
+| `s3_batch_operations_with_passrole` | `iam:PassRole`, `s3:CreateJob` | HIGH |
+| `glue_get_catalog_data` | `glue:GetTables`, `glue:GetTable`, `glue:BatchGetPartition` | HIGH |
+| `vpc_modify_route_tables` | `ec2:CreateRoute`, `ec2:ReplaceRoute` | HIGH |
+| `ssm_start_session` | `ssm:StartSession` | HIGH |
+| `ec2_instance_connect` | `ec2-instance-connect:SendSSHPublicKey` | HIGH |
+| `glue_update_dev_endpoint` | `glue:UpdateDevEndpoint` | HIGH |
+| `cloudformation_update_stack` | `cloudformation:UpdateStack` | HIGH |
 
 ### Defense Evasion (8 patterns)
 
-| Pattern ID | Key Actions | Severity |
+| Pattern ID | Required actions | Severity |
 |---|---|---|
 | `cloudtrail_stop_logging` | `cloudtrail:StopLogging` | CRITICAL |
 | `guardduty_delete_detector` | `guardduty:DeleteDetector` | CRITICAL |
@@ -927,26 +965,8 @@ trustblast ships **101 built-in patterns** across multiple categories. All patte
 | `securityhub_disable_controls` | `securityhub:BatchDisableStandards` | HIGH |
 | `macie_disable` | `macie2:DisableMacie` | HIGH |
 | `access_analyzer_delete` | `access-analyzer:DeleteAnalyzer` | HIGH |
-| `cloudtrail_delete_trail` | `cloudtrail:DeleteTrail` | CRITICAL |
-| `guardduty_disable_organization_admin` | `guardduty:DisableOrganizationAdminAccount` | HIGH |
-
-### Federation Backdoors (3 patterns)
-
-| Pattern ID | Key Actions | Severity |
-|---|---|---|
-| `create_saml_provider` | `iam:CreateSAMLProvider` | CRITICAL |
-| `update_saml_provider` | `iam:UpdateSAMLProvider` | CRITICAL |
-| `create_oidc_provider` | `iam:CreateOpenIDConnectProvider` | CRITICAL |
-
-### Organization Escalation (3 patterns)
-
-| Pattern ID | Key Actions | Severity |
-|---|---|---|
-| `organizations_create_account` | `organizations:CreateAccount` | CRITICAL |
-| `organizations_invite_account` | `organizations:InviteAccountToOrganization` | HIGH |
-| `lakeformation_grant_permissions` | `lakeformation:GrantPermissions` | CRITICAL |
-
-See `trustblast patterns list` for the full catalog of all 101 patterns including remaining compute, AI/ML, and data patterns.
+| `waf_delete_protection` | `wafv2:DeleteWebACL` | HIGH |
+| `cloudwatch_delete_alarms` | `cloudwatch:DeleteAlarms` | HIGH |
 
 ---
 
@@ -1006,7 +1026,8 @@ trustblast evaluates IAM `Condition` blocks with a **three-valued evaluator** (`
 | **Identity** (derived from the analysed principal) | `aws:PrincipalArn`, `aws:PrincipalAccount`, `aws:PrincipalType`, `aws:username` | Decided exactly |
 | **Attacker-chosen** | `aws:RequestedRegion`, `aws:SecureTransport`, `aws:RequestTag/*`, `aws:TagKeys`, `iam:PassedToService` | The attacker picks the best value: an Allow is satisfiable, a Deny is avoidable |
 | **User-supplied** | anything passed with `--context KEY=VALUE` | Decided exactly against your assumption |
-| **Undecidable** | `aws:SourceIp`, `aws:MultiFactorAuthPresent`, `aws:CurrentTime`, `aws:PrincipalTag/*`, `aws:PrincipalOrgID`, `sts:ExternalId` | `UNKNOWN`: finding kept, confidence capped at 0.5, key listed |
+| **Request time** | `aws:CurrentTime`, `aws:EpochTime`, `aws:TokenIssueTime` | Evaluated against the current time (an attack happening now). `TokenIssueTime` is "now" for roles and absent for a user's long-term key. Pin a time with `--context` for reproducible runs |
+| **Undecidable** | `aws:SourceIp`, `aws:MultiFactorAuthPresent`, `aws:PrincipalTag/*`, `aws:PrincipalOrgID`, `sts:ExternalId` | `UNKNOWN`: finding kept, confidence capped at 0.5, key listed |
 
 Where it is applied:
 
@@ -1116,7 +1137,7 @@ Use `KEY=<absent>` for a key that is not present in the request (long-term acces
 | Managed policies (AWS + customer) | Default active version of each attached policy | Full Allow + Deny |
 | Group memberships | All group inline and managed policies (users only) | Full Allow + Deny |
 | Permission boundary | Boundary policy document fetched and applied | Filters effective permissions |
-| Trust policy | Role trust document | Validates AssumeRole edges |
+| Trust policy | Role trust document | Validates AssumeRole edges; conditions evaluated. A same-account principal named by explicit ARN needs no `sts:AssumeRole` in its own policies |
 | AssumeRole chains | Roles reachable via `sts:AssumeRole`, up to `--max-hops` | Recursive collection |
 | Service Control Policies (SCPs) | Auto-collected from Organizations API when permissions allow | SCP-blocked paths eliminated; use `--scp-file` for manual; confidence capped at 0.7 without SCP data |
 | Resource-based policies | Collected by default for `scan-account`; opt-in for `analyze` with `--resource-policies` | Flagged as assumption when not collected |
@@ -1178,15 +1199,20 @@ If any permissions are denied, the affected calls are tracked in `FindingSet.inc
 ```
 trustblast/
 ├── pyproject.toml
-├── patterns/
-│   └── builtin.yaml            # 101 escalation patterns — YAML data, not code
+├── benchmarks/
+│   └── iam_vulnerable/         # offline IAM-Vulnerable benchmark harness, labels, results
 ├── docs/
-│   └── confidence_calibration.md
+│   ├── confidence_calibration.md
+│   └── benchmarks/iam-vulnerable.md
 ├── scripts/
 │   ├── benchmark_enterprise.py
-│   └── validate_iam_vulnerable.py
+│   ├── gen_pattern_docs.py     # regenerates the pattern tables in this README
+│   └── validate_iam_vulnerable.py   # pointer to the benchmark harness
 └── src/
     └── trustblast/
+        ├── data/
+        │   └── builtin.yaml    # 101 escalation patterns — YAML data, not code
+        ├── conditions.py       # three-valued IAM condition evaluator
         ├── domain.py           # shared enums: ConfidenceLevelEnum, PolicyType,
         │                       #   NodeType, EdgeType, FindingType, AssumptionCategory
         ├── findings.py         # frozen Pydantic v2 output contract: Finding,
@@ -1209,6 +1235,11 @@ trustblast/
         ├── diff.py             # finding diff engine for trustblast diff
         ├── watch.py            # continuous scan loop and alerting
         ├── history.py          # local SQLite history tracking
+        ├── alerts.py           # Slack / generic webhook alerting
+        ├── org_collector.py    # SCP collection from AWS Organizations
+        ├── resource_collector.py / resource_policy_collector.py
+        │                       #   resource-based policy collection (Lambda, S3, SQS, SNS, KMS)
+        ├── scp.py              # SCP evaluation and path elimination
         ├── report.py           # HTML report generation with anonymization
         └── cli.py              # Click CLI entry point
 ```
@@ -1492,7 +1523,7 @@ Validated against canonical privilege escalation scenarios derived from the [IAM
 | Scenario | Expected Pattern | Detected |
 |---|---|---|
 | PassRole to Lambda | `passrole_lambda` | Yes |
-| CreatePolicyVersion + SetDefault | `create_policy_version` | Yes |
+| CreatePolicyVersion (set as default) | `create_policy_version` | Yes |
 | AttachRolePolicy | `attach_policy` | Yes |
 | PutRolePolicy | `put_role_inline_policy` | Yes |
 | AssumeRole chain (trust allows) | `attach_policy` via chain | Yes |
@@ -1530,9 +1561,9 @@ python -m benchmarks.iam_vulnerable.run --repo /path/to/iam-vulnerable
 |---|---|---|
 | SCP auto-collection requires org permissions | Without org permissions, findings capped at MEDIUM (0.7) | Use `--scp-file` with manually exported SCPs; use `--no-auto-scp` to suppress the auto-collection attempt |
 | Cross-account analysis | Cross-account `sts:AssumeRole` targets detected but not analyzed; confidence capped at 0.3 | Run trustblast separately in each account; multi-account org-wide support planned |
-| Conditional `Deny` (MFA, source IP, region lock) | Condition not evaluated; the permission is kept, the finding shows `deny_if:<key>` and confidence is capped at 0.5 | Review the listed condition keys; the path may be blocked at runtime |
+| Conditional `Deny` (MFA, source IP, region lock) | Evaluated where the keys are known. If a Deny's condition is undecidable the permission is kept, the finding shows `deny_if:<key>` and confidence is capped at 0.5 | Supply `--context`; review the listed condition keys |
 | Session policies | Not evaluated | Flagged as `CONDITION_NOT_EVALUATED` assumption on affected findings |
-| Condition evaluation | Identity, attacker-chosen and `--context` keys are decided; runtime keys (`aws:SourceIp`, MFA, time, `PrincipalTag`, `PrincipalOrgID`, `sts:ExternalId`) stay `UNKNOWN` unless supplied. IAM principal tags are not collected yet. | Supply `--context`; review the listed condition keys on each finding |
+| Condition evaluation | Identity, attacker-chosen and `--context` keys are decided; runtime keys (`aws:SourceIp`, MFA, `PrincipalTag`, `PrincipalOrgID`, `sts:ExternalId`) stay `UNKNOWN` unless supplied. IAM principal tags are not collected yet. | Supply `--context`; review the listed condition keys on each finding |
 | Single account per run | No org-wide sweep in one command | Run per account via a wrapper script or CI matrix job |
 | Confidence not empirically calibrated | Base confidence values set from threat-model reasoning, not controlled experiments | See `docs/confidence_calibration.md`; treat LOW/THEORETICAL as investigation leads |
 | No CloudTrail integration | Does not show what an identity has done historically | Use CloudTrail Insights or Athena queries for historical analysis; trustblast covers what is possible, not what occurred |
@@ -1606,7 +1637,7 @@ Best practices:
 # Install with dev dependencies
 pip install -e ".[dev]"
 
-# Run full test suite (262 tests, no live AWS required)
+# Run full test suite (383 tests, no live AWS required; the IAM-Vulnerable benchmark test is skipped by default)
 pytest
 
 # Run with coverage report
@@ -1621,38 +1652,51 @@ mypy src/
 # Benchmark against enterprise-scale fixture data
 python scripts/benchmark_enterprise.py --fixtures
 
-# Validate against live IAM-Vulnerable deployment
+# IAM-Vulnerable benchmark (offline, mocked AWS)
+python -m benchmarks.iam_vulnerable.run --repo /path/to/iam-vulnerable
+
+# ...or read-only against an account where IAM-Vulnerable is already deployed
 python -m benchmarks.iam_vulnerable.run --repo /path/to/iam-vulnerable --live-profile readonly
+
+# Regenerate the pattern tables in this README
+python scripts/gen_pattern_docs.py
 ```
 
 ### Test Coverage
 
 | File | Tests | Coverage Focus |
 |---|---|---|
-| `test_findings.py` | 36 | Finding schema invariants, deterministic ID, model_validator enforcement |
-| `test_patterns.py` | 23 | YAML loading, pattern matching, wildcard handling, PassedToService |
-| `test_graph.py` | 18 | Graph construction, BFS, cycle detection, serialization |
-| `test_pathfinder.py` | 13 | Direct admin, single/multi-hop, cycle prevention, confidence pruning |
-| `test_analyzer.py` | 8 | End-to-end: collector → graph → findings |
-| `test_collector.py` | 10 | boto3 boundary, pagination, boundary evaluation, denied API handling |
-| `test_ground_truth.py` | 18 | 11 IAM-Vulnerable scenarios + trust policy unit tests |
-| `test_deny_evaluation.py` | 10 | Explicit Deny overrides Allow, wildcard Deny, multi-policy evaluation |
-| `test_condition_evaluation.py` | 9 | `iam:PassedToService` elimination, wildcard compatibility |
-| `test_negative_cases.py` | 8 | Zero-finding roles: read-only S3/EC2, incomplete patterns, boundary blocks |
 | `test_account_scan.py` | 5 | AccountScanResult, multi-identity scan, top-N ranking |
+| `test_alerts.py` | 5 | Slack/generic webhook payloads, HTTP success/failure |
+| `test_analyzer.py` | 8 | End-to-end: collector → graph → findings |
+| `test_benchmark_fixes.py` | 8 | Regressions for gaps found by the IAM-Vulnerable benchmark |
+| `test_benchmark_iam_vulnerable.py` | 1 | Full benchmark floors (skipped unless `IAM_VULNERABLE_DIR` is set) |
+| `test_benchmark_tfparse.py` | 3 | Benchmark HCL-subset parser |
+| `test_collector.py` | 10 | boto3 boundary, pagination, permission boundaries, denied APIs |
+| `test_condition_evaluation.py` | 9 | `iam:PassedToService` elimination, wildcard compatibility |
+| `test_condition_integration.py` | 25 | Conditions applied to Allow, Deny, trust policies and SCPs end to end |
+| `test_conditional_deny.py` | 10 | Conditional Deny kept, annotated `deny_if:<key>`, confidence handling |
+| `test_conditions.py` | 49 | Three-valued condition evaluator: operators, IfExists, set operators, free keys, `--context` |
+| `test_deny_evaluation.py` | 10 | Explicit Deny overrides Allow, wildcard Deny, multi-policy evaluation |
+| `test_diff.py` | 10 | Diff engine: new/remediated findings, score changes |
+| `test_findings.py` | 36 | Finding schema invariants, deterministic ID, validators |
+| `test_graph.py` | 18 | Graph construction, BFS, cycle detection, serialization |
+| `test_ground_truth.py` | 29 | IAM-Vulnerable-style scenarios and trust-policy unit tests (synthetic fixtures) |
+| `test_history.py` | 9 | SQLite history: store/retrieve, trend, compare |
+| `test_negative_cases.py` | 8 | Zero-finding roles: read-only access, incomplete patterns, boundary blocks |
+| `test_not_action.py` | 22 | `NotAction`/`NotResource` in Allow, Deny and SCPs |
+| `test_pathfinder.py` | 13 | Direct admin, single/multi-hop, cycle prevention, confidence pruning |
+| `test_patterns.py` | 27 | YAML loading, pattern matching, wildcards, PassedToService, new-pattern regressions |
+| `test_permission_summary.py` | 10 | Effective permissions panel, writable markers, near-miss patterns |
+| `test_report.py` | 5 | HTML report generation, anonymization |
+| `test_resource_collector.py` | 7 | Resource-based policy collection and parsing |
+| `test_scoring.py` | 8 | Blast radius score computation, risk thresholds |
 | `test_scp.py` | 8 | SCP evaluation, path elimination, confidence restoration |
 | `test_service_role.py` | 9 | Service role detection, trust policy analysis |
+| `test_suppressions.py` | 8 | Add/remove/expire suppressions, filtering |
 | `test_user_credentials.py` | 9 | User identity panel: access keys, MFA, console access |
-| `test_resource_collector.py` | 7 | Resource-based policy collection, Lambda/S3/KMS policy parsing |
-| `test_permission_summary.py` | 10 | Effective permissions panel, writable markers, near-miss patterns |
-| `test_diff.py` | 10 | Diff engine: new/remediated findings, score changes, format detection |
-| `test_watch.py` | 5 | Interval parsing: seconds, minutes, hours, days |
-| `test_alerts.py` | 5 | Slack/generic webhook payload structure, HTTP success/failure |
-| `test_scoring.py` | 8 | Blast radius score computation, risk level thresholds |
-| `test_suppressions.py` | 8 | Add/remove/expire suppressions, filter findings |
-| `test_history.py` | 9 | SQLite history: store/retrieve, trend, compare |
-| `test_report.py` | 5 | HTML report generation, anonymization replacements |
-| **Total** | **262** | |
+| `test_watch.py` | 5 | Interval parsing |
+| **Total** | **384** | |
 
 ---
 
