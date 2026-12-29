@@ -2,6 +2,15 @@
 
 ## Unreleased
 ### Added
+- **Custom patterns at run time**: `--custom-patterns PATH` (file or directory, repeatable; also a config-file key)
+  on `analyze`, `scan-account` and `patterns list`. Files are validated on load, ids cannot shadow built-in
+  patterns, and custom patterns work with severity filters, `--fail-on`, SARIF and CSV.
+- **MITRE ATT&CK tags**: optional `mitre` field on patterns (65 of 101 built-in patterns tagged; tactic derived
+  from category), shown in `patterns list`, SARIF rule tags and a `mitre_attack` CSV column.
+- Short flags `-r/--region`, `-p/--profile`, `-o/--output` on `analyze`, `scan-account` and `watch`;
+  `patterns list -o json`.
+### Fixed
+- `create_access_key` pointed to ATT&CK `T1552/005` (cloud instance metadata); now `T1098/001`.
 - **Role assumption** on `analyze` and `scan-account`: `--role`, `--external-id`, `--role-session-name`,
   `--session-duration`, `--mfa-serial`/`--mfa-code`. All collectors share one session factory (`awsauth.py`);
   sessions without MFA renew automatically.

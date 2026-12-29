@@ -554,7 +554,7 @@ Development (tests, linting, type checking):
 
 ```bash
 pip install -e ".[dev]"
-pytest  # 427 tests (1 skipped by default), no live AWS required
+pytest  # 453 tests (1 skipped by default), no live AWS required
 ```
 
 ---
@@ -615,9 +615,9 @@ Analyze an IAM role or user ARN for privilege escalation paths. If `ARN` is omit
 | Option | Default | Description |
 |---|---|---|
 | `ARN` | caller identity | Role or user ARN to analyze |
-| `--region` | `us-east-1` | AWS region for API calls |
-| `--profile` | None | AWS CLI named profile |
-| `--output` | `terminal` | `terminal` (Rich) or `json` |
+| `--region`, `-r` | `us-east-1` | AWS region for API calls |
+| `--profile`, `-p` | None | AWS CLI named profile |
+| `--output`, `-o` | `terminal` | `terminal` (Rich) or `json` |
 | `--output-file` | None | Write JSON output to this path |
 | `--max-hops` | `5` | Maximum escalation path length |
 | `--min-confidence` | `0.1` | Filter findings below this confidence score |
@@ -637,9 +637,9 @@ Analyze all IAM users and roles in the account.
 
 | Option | Default | Description |
 |---|---|---|
-| `--region` | `us-east-1` | AWS region for API calls |
-| `--profile` | None | AWS CLI named profile |
-| `--output` | `terminal` | `terminal` (Rich) or `json` |
+| `--region`, `-r` | `us-east-1` | AWS region for API calls |
+| `--profile`, `-p` | None | AWS CLI named profile |
+| `--output`, `-o` | `terminal` | `terminal` (Rich) or `json` |
 | `--output-file` | None | Write JSON output to this path |
 | `--top-n` | `10` | Show top N highest-risk identities in terminal output |
 | `--max-hops` | `5` | Maximum escalation path length |
@@ -726,6 +726,15 @@ matchers given must match. Expired rules stop applying and a warning is logged. 
 with exit code 2 rather than being ignored. `trustblast suppress list` shows the rules next to the per-finding
 suppressions created with `trustblast suppress add`.
 
+### MITRE ATT&CK
+
+Patterns carry MITRE ATT&CK ids. 65 of the 101 built-in patterns name a technique (for example
+`create_access_key` -> `T1098.001`, `cloudtrail_stop_logging` -> `T1562.008`); every pattern has its tactic,
+`TA0004` Privilege Escalation or `TA0005` Defense Evasion. Patterns without a technique id show the tactic only
+rather than a guess. The ids appear in `trustblast patterns list` (an ATT&CK column, or `-o json`), in SARIF rule
+tags (`mitre-attack:T1098.003`) and in a `mitre_attack` CSV column. The technique mapping is part of the
+pattern data, so it can be corrected without code changes.
+
 ### Configuration file
 
 Defaults can live in `trustblast.yaml` (or `.trustblast.yaml`) in the current directory, in a file named by
@@ -772,8 +781,8 @@ Continuously scan on a schedule and alert on new escalation paths. Saves each sc
 | `--webhook` | None | Slack incoming webhook or generic HTTP endpoint |
 | `--webhook-type` | `slack` | `slack` or `generic` (Teams, PagerDuty, OpsGenie, custom) |
 | `--min-severity` | `HIGH` | Minimum severity to trigger alert |
-| `--region` | `us-east-1` | AWS region |
-| `--profile` | None | AWS CLI named profile |
+| `--region`, `-r` | `us-east-1` | AWS region |
+| `--profile`, `-p` | None | AWS CLI named profile |
 | `--scp-file` | None | SCP JSON file for evaluation |
 
 ### `trustblast history`
@@ -1452,7 +1461,24 @@ print('PASS: No high-confidence escalation paths found')
 
 ## Adding Custom Patterns
 
-All 101 patterns live in `src/trustblast/data/builtin.yaml`. Add an entry — no code required.
+The 101 built-in patterns live in `src/trustblast/data/builtin.yaml`. To add your own, put them in a separate YAML
+file (same format) and load it at run time. No code and no fork:
+
+```bash
+trustblast scan-account --custom-patterns ./patterns/            # a directory of .yaml/.yml files
+trustblast analyze ARN --custom-patterns acme.yaml --custom-patterns more.yaml
+trustblast patterns list --custom-patterns ./patterns/           # see them next to the built-ins
+```
+
+`--custom-patterns` (or `custom_patterns` in the [config file](#configuration-file)) works on `analyze`,
+`scan-account` and `patterns list`. Custom patterns take part in detection, severity filters, `--fail-on`, SARIF and
+CSV exactly like built-in ones. A file is checked when it loads and an invalid one stops the run with exit code 2,
+so a mistake can never look like "no findings". The checks: `id`, `name` and `steps` present; `id` is lowercase
+snake_case; `severity` is a known level; `confidence_base` is in (0, 1]; every step has a unique integer `step_id`
+and at least one action written as `service:Action`; `mitre` entries are technique ids. A custom `id` may not
+reuse a built-in id or one from another file, so a custom file cannot silently replace a shipped detection.
+Custom patterns have category `custom` unless the file sets one. The full schema is below; for a custom file only
+`id`, `name` and `steps` are required; `severity` defaults to `HIGH` and `confidence_base` to `0.8`.
 
 ### Full Pattern Schema
 
@@ -1466,7 +1492,8 @@ patterns:
     category: compute_passrole         # direct_iam | compute_passrole | credential_access
                                        # | cross_service | defense_evasion | federation
                                        # | organization
-    severity: CRITICAL                 # CRITICAL | HIGH | MEDIUM
+    severity: CRITICAL                 # CRITICAL | HIGH | MEDIUM | LOW
+    mitre: [T1098.003]                 # optional MITRE ATT&CK technique ids
     confidence_base: 0.85              # 0.0–1.0 base score before per-edge adjustments
     outcome: >
       What the attacker achieves. Include the specific capability gained.
@@ -1501,7 +1528,8 @@ patterns:
 | `name` | Yes | Human-readable name shown in terminal output |
 | `description` | Yes | Attack narrative for the pattern |
 | `category` | Yes | One of: `direct_iam`, `compute_passrole`, `credential_access`, `cross_service`, `defense_evasion`, `federation`, `organization` |
-| `severity` | Yes | `CRITICAL`, `HIGH`, or `MEDIUM` |
+| `severity` | Yes | `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW` |
+| `mitre` | No | MITRE ATT&CK technique ids such as `T1098.003`. The tactic (`TA0004` Privilege Escalation, or `TA0005` Defense Evasion for the `defense_evasion` category) is added automatically. |
 | `confidence_base` | Yes | Base confidence before per-edge reductions. Use 0.85 for fully-deterministic patterns, 0.70–0.80 for patterns with minor assumptions. |
 | `outcome` | Yes | What capability the attacker gains on success |
 | `references` | No | URLs to research, CVEs, or official AWS docs |
@@ -1735,7 +1763,7 @@ Best practices:
 # Install with dev dependencies
 pip install -e ".[dev]"
 
-# Run full test suite (427 tests, no live AWS required; the IAM-Vulnerable benchmark test is skipped by default)
+# Run full test suite (453 tests, no live AWS required; the IAM-Vulnerable benchmark test is skipped by default)
 pytest
 
 # Run with coverage report
@@ -1770,6 +1798,7 @@ python scripts/gen_pattern_docs.py
 | `test_benchmark_fixes.py` | 8 | Regressions for gaps found by the IAM-Vulnerable benchmark |
 | `test_benchmark_iam_vulnerable.py` | 1 | Full benchmark floors (skipped unless `IAM_VULNERABLE_DIR` is set) |
 | `test_benchmark_tfparse.py` | 3 | Benchmark HCL-subset parser |
+| `test_cli_batch3.py` | 26 | Custom pattern files (validation, no shadowing built-ins), ATT&CK ids, short flags |
 | `test_cli_batch2.py` | 20 | Role assumption, parallel scans (identical to sequential), YAML suppression rules |
 | `test_cli_reporting.py` | 17 | `--severity`/`--pattern` filters, `--fail-on` exit code, SARIF/CSV/JSON output, config file |
 | `test_collector.py` | 10 | boto3 boundary, pagination, permission boundaries, denied APIs |
@@ -1797,7 +1826,7 @@ python scripts/gen_pattern_docs.py
 | `test_suppressions.py` | 8 | Add/remove/expire suppressions, filtering |
 | `test_user_credentials.py` | 9 | User identity panel: access keys, MFA, console access |
 | `test_watch.py` | 5 | Interval parsing |
-| **Total** | **427** | |
+| **Total** | **453** | |
 
 ---
 

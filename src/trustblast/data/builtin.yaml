@@ -10,6 +10,7 @@ patterns:
       arbitrary code as that role.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.85
     outcome: Gain permissions of the passed role (up to AdministratorAccess)
     references:
@@ -41,6 +42,7 @@ patterns:
       from the IMDS.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: Gain credentials for the passed IAM role via IMDS
     references:
@@ -64,6 +66,7 @@ patterns:
       and run a task that assumes a privileged task execution role.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: Execute code as the privileged ECS task role
     references:
@@ -93,6 +96,7 @@ patterns:
       resources including new IAM users or roles.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.85
     outcome: Create arbitrary AWS resources as the passed role
     references:
@@ -117,6 +121,7 @@ patterns:
       that exfiltrates credentials or modifies IAM.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: Execute arbitrary code as the privileged CodeBuild service role
     references:
@@ -145,6 +150,7 @@ patterns:
       Glue ETL job assigned to a privileged role and execute arbitrary Python/Scala code.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: Execute arbitrary code as the privileged Glue job role
     references:
@@ -175,6 +181,7 @@ patterns:
       principals unrestricted access. iam:SetDefaultPolicyVersion is NOT required.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: Inject arbitrary permissions into an existing managed policy
     references:
@@ -197,6 +204,7 @@ patterns:
       granting unrestricted access.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: Gain AdministratorAccess by attaching AWS managed policy
     references:
@@ -220,11 +228,12 @@ patterns:
       lateral movement to that user's permissions.
     category: credential_access
     severity: HIGH
+    mitre: [T1098.001]
     confidence_base: 0.85
     outcome: Obtain long-term credentials for another IAM user
     references:
       - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
-      - https://attack.mitre.org/techniques/T1552/005/
+      - https://attack.mitre.org/techniques/T1098/001/
     remediation: >
       Remove iam:CreateAccessKey from non-administrator principals.
       Restrict iam:CreateAccessKey using condition aws:ResourceAccount and
@@ -245,6 +254,7 @@ patterns:
       trust relationship constraints.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.88
     outcome: Gain ability to assume any role whose trust policy can be modified
     references:
@@ -268,6 +278,7 @@ patterns:
       or to themselves. No managed policy attachment required.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: >
       Attacker injects an inline policy granting Action:* Resource:* into a target
@@ -296,6 +307,7 @@ patterns:
       AdministratorAccess.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: >
       Attacker injects an inline policy granting Action:* Resource:* into their
@@ -324,6 +336,7 @@ patterns:
       unrestricted access.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: >
       Attacker attaches AdministratorAccess to their own user or a target user,
@@ -355,6 +368,7 @@ patterns:
       under that identity.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098]
     confidence_base: 0.90
     outcome: >
       Attacker creates a console password for any IAM user that lacks one,
@@ -380,6 +394,7 @@ patterns:
       any IAM user including admins, gaining console access under that identity.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098]
     confidence_base: 0.90
     outcome: >
       Attacker resets the console password of any IAM user including admins,
@@ -404,6 +419,7 @@ patterns:
       admin group, inheriting that group's policies including AdministratorAccess.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.88
     outcome: >
       Attacker adds themselves or any user to an admin group, inheriting that
@@ -428,6 +444,7 @@ patterns:
       any IAM group, elevating all members of that group.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: >
       Attacker attaches AdministratorAccess to any IAM group, elevating all
@@ -453,6 +470,7 @@ patterns:
       into any IAM group, elevating all members of that group.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.90
     outcome: >
       Attacker injects an inline admin policy granting Action:* Resource:* into
@@ -506,6 +524,7 @@ patterns:
       account that survives credential rotation of the original identity.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1136.003, T1098.003]
     confidence_base: 0.88
     outcome: >
       Attacker creates a new IAM user and attaches AdministratorAccess, establishing
@@ -535,6 +554,7 @@ patterns:
       a persistent escalation path.
     category: direct_iam
     severity: CRITICAL
+    mitre: [T1098.003]
     confidence_base: 0.88
     outcome: >
       Attacker creates a new IAM role with AdministratorAccess and a trust policy
@@ -571,6 +591,7 @@ patterns:
       notebook instances are separate patterns.)
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker creates a SageMaker training or processing job with an admin
@@ -600,6 +621,7 @@ patterns:
       role and start an execution that runs Lambda or ECS tasks with admin permissions.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.85
     outcome: >
       Attacker creates a Step Functions state machine with an admin role, then
@@ -635,6 +657,7 @@ patterns:
       schedule tick.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.82
     outcome: >
       Attacker creates an EventBridge rule with an admin role that triggers a
@@ -670,6 +693,7 @@ patterns:
       metadata endpoint.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: >
       Attacker registers a Batch job definition with an admin execution role and
@@ -706,6 +730,7 @@ patterns:
       interactive access.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: >
       Attacker creates a Glue dev endpoint with an admin role. The endpoint
@@ -736,6 +761,7 @@ patterns:
       activities execute shell commands with admin permissions on EC2 instances.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.75
     outcome: >
       Attacker creates a Data Pipeline with an admin role and activates it;
@@ -772,6 +798,7 @@ patterns:
       admin permissions and can be triggered via HTTPS.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: >
       Attacker creates an App Runner service with an admin IAM role. The service
@@ -802,6 +829,7 @@ patterns:
       is an emerging (2023+) escalation surface as organizations adopt generative AI.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker creates a Bedrock agent with an admin execution role. The agent
@@ -831,6 +859,7 @@ patterns:
       on configuration the role credentials may be accessible to the server process.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates an AWS Transfer Family server with an admin logging or
@@ -1081,6 +1110,7 @@ patterns:
       scheduled to those nodes can retrieve admin credentials.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: >
       Attacker creates an EKS node group with an admin IAM role. Nodes in the group
@@ -1111,6 +1141,7 @@ patterns:
       actions or job steps execute as admin.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker launches an EMR cluster with admin job flow and service roles. The
@@ -1141,6 +1172,7 @@ patterns:
       Data processing Lambda functions run under the passed role.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.75
     outcome: >
       Attacker creates a Kinesis Firehose delivery stream with an admin IAM role.
@@ -1170,6 +1202,7 @@ patterns:
       Application code executes as admin.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker deploys an Elastic Beanstalk environment with an admin EC2 instance
@@ -1200,6 +1233,7 @@ patterns:
       Redshift, S3) using admin credentials.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates a QuickSight data source with an admin IAM role, enabling
@@ -1229,6 +1263,7 @@ patterns:
       exfiltration.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker creates a Redshift cluster with an admin IAM role. The cluster can
@@ -1259,6 +1294,7 @@ patterns:
       execution with admin permissions.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.75
     outcome: >
       Attacker creates an OpenSearch/Elasticsearch domain with an admin master role.
@@ -1289,6 +1325,7 @@ patterns:
       from any S3 bucket.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates a MediaConvert job with an admin IAM role. The job can read
@@ -1319,6 +1356,7 @@ patterns:
       matches the rule pattern.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.70
     outcome: >
       Attacker creates an IoT topic rule with an admin IAM role. The rule can trigger
@@ -1348,6 +1386,7 @@ patterns:
       from any S3 bucket the admin role can access.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker starts a Comprehend asynchronous job with an admin data access role.
@@ -1377,6 +1416,7 @@ patterns:
       from Kinesis Video Streams and write results using admin credentials.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.70
     outcome: >
       Attacker creates a Rekognition stream processor with an admin IAM role. The
@@ -1405,6 +1445,7 @@ patterns:
       passed role with admin permissions.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.70
     outcome: >
       Attacker creates a Lex bot with an admin IAM role. Lambda fulfillment functions
@@ -1433,6 +1474,7 @@ patterns:
       arbitrary data access and mutations.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: >
       Attacker creates an AppSync GraphQL API with an admin IAM role for Lambda data
@@ -1741,6 +1783,7 @@ patterns:
       escalation.
     category: defense_evasion
     severity: CRITICAL
+    mitre: [T1562.008]
     confidence_base: 0.90
     outcome: >
       Attacker disables or modifies CloudTrail logging, removing the audit trail of
@@ -1770,6 +1813,7 @@ patterns:
       attempts, and anomalous behavior.
     category: defense_evasion
     severity: CRITICAL
+    mitre: [T1562]
     confidence_base: 0.90
     outcome: >
       Attacker disables GuardDuty threat detection, preventing automated detection
@@ -1798,6 +1842,7 @@ patterns:
       violations.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.85
     outcome: >
       Attacker stops AWS Config recording, preventing detection of resource
@@ -1824,6 +1869,7 @@ patterns:
       of misconfigurations created during the attack.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.82
     outcome: >
       Attacker disables Security Hub compliance standards or findings, reducing the
@@ -1852,6 +1898,7 @@ patterns:
       of personally identifiable information.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.82
     outcome: >
       Attacker disables Amazon Macie sensitive data discovery and monitoring,
@@ -1879,6 +1926,7 @@ patterns:
       the account.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.82
     outcome: >
       Attacker deletes IAM Access Analyzer, removing continuous monitoring for external
@@ -1909,6 +1957,7 @@ patterns:
       role. DAG code runs with admin permissions on a schedule.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.80
     outcome: >
       Attacker creates MWAA environment with admin execution role. DAG code runs
@@ -1935,6 +1984,7 @@ patterns:
       data access bypass via the cluster.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates DAX cluster with admin service role, enabling data access bypass
@@ -1962,6 +2012,7 @@ patterns:
       each pipeline run.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.85
     outcome: >
       Attacker creates a CodePipeline with an admin service role. Pipeline runs trigger
@@ -1989,6 +2040,7 @@ patterns:
       permissions.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.82
     outcome: >
       Attacker starts SSM Automation execution with admin automation assume role. Automation
@@ -2015,6 +2067,7 @@ patterns:
       a valid certificate from a trusted anchor can assume the admin role.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.88
     outcome: >
       Attacker creates a Roles Anywhere profile with an admin IAM role. Any external
@@ -2041,6 +2094,7 @@ patterns:
       Pinpoint campaign with an admin Lambda function role to trigger data access.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.70
     outcome: >
       Attacker creates Pinpoint campaign with admin Lambda function role. Campaign
@@ -2067,6 +2121,7 @@ patterns:
       incoming emails.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.75
     outcome: >
       Attacker creates SES receipt rule that invokes a Lambda function with admin role
@@ -2098,6 +2153,7 @@ patterns:
       and CI/CD pipelines with admin permissions.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.85
     outcome: >
       Attacker creates CodeStar project with admin toolchain role. Project provisions
@@ -2357,6 +2413,7 @@ patterns:
       against those resources are no longer blocked by WAF rules.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.85
     outcome: >
       Attacker removes WAF web ACL from protected resources. Subsequent attacks against
@@ -2407,6 +2464,7 @@ patterns:
       services and man-in-the-middle attacks.
     category: credential_access
     severity: CRITICAL
+    mitre: [T1552.004]
     confidence_base: 0.90
     outcome: >
       Attacker exports private key material from ACM certificates. Enables impersonation
@@ -2462,6 +2520,7 @@ patterns:
       root login, unauthorized API calls). Subsequent malicious activity does not trigger alerts.
     category: defense_evasion
     severity: HIGH
+    mitre: [T1562]
     confidence_base: 0.82
     outcome: >
       Attacker deletes or disables CloudWatch alarms. Subsequent malicious activity does
@@ -2574,6 +2633,7 @@ patterns:
       can access AWS resources using the passed role.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates Verified Permissions policy store with admin role. Policy evaluation
@@ -2600,6 +2660,7 @@ patterns:
       execute with admin permissions.
     category: compute_passrole
     severity: MEDIUM
+    mitre: [T1078.004]
     confidence_base: 0.72
     outcome: >
       Attacker creates Amazon Connect instance with admin service role. Contact center
@@ -2732,6 +2793,7 @@ patterns:
       needs a pre-existing privileged non-default version, so confidence is lower.
     category: direct_iam
     severity: HIGH
+    mitre: [T1098.003]
     confidence_base: 0.60
     outcome: Re-activate a previously defined, more permissive policy version
     references:
@@ -2755,6 +2817,7 @@ patterns:
       source (for example a DynamoDB stream) instead of invoking it directly.
     category: compute_passrole
     severity: CRITICAL
+    mitre: [T1078.004]
     confidence_base: 0.70
     outcome: Execute code as the passed Lambda execution role
     references:
@@ -2830,6 +2893,7 @@ patterns:
       under that role.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.78
     outcome: Execute code as the privileged SageMaker execution role
     references:
@@ -2859,6 +2923,7 @@ patterns:
       with a privileged execution role and read that role's credentials from inside the job.
     category: compute_passrole
     severity: HIGH
+    mitre: [T1078.004]
     confidence_base: 0.75
     outcome: Execute code as the privileged SageMaker execution role
     references:

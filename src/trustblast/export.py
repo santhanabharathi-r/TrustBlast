@@ -36,20 +36,47 @@ FORMATS = ("json", "sarif", "csv")
 
 
 @lru_cache(maxsize=1)
+def _builtin() -> dict[str, Any]:
+    """pattern_id -> EscalationPattern for the shipped library only (custom ones live in _custom)."""
+    from .patterns import EscalationPattern
+
+    return {p.pattern_id: p for p in EscalationPattern.load_yaml()}
+
+
 def _pattern_meta() -> dict[str, tuple[str, str, str]]:
     """pattern_id -> (severity, category, name) from the built-in library."""
-    from .patterns import load_builtin_patterns
-
-    return {p.pattern_id: (p.severity, p.category, p.name) for p in load_builtin_patterns()}
+    return {pid: (p.severity, p.category, p.name) for pid, p in _builtin().items()}
 
 
 _custom: dict[str, tuple[str, str, str]] = {}
+_custom_attack: dict[str, tuple[str, ...]] = {}
+
+#: ATT&CK ids for the pseudo-patterns the engine itself produces.
+_PSEUDO_ATTACK = {
+    "direct_admin": ("TA0004",),
+    "cross_account_assume_role": ("TA0004", "T1078.004"),
+}
 
 
 def register_patterns(patterns: Iterable[Any]) -> None:
     """Make additional (custom) patterns known to severity/category lookups."""
     for p in patterns:
         _custom[p.pattern_id] = (p.severity, p.category, p.name)
+        _custom_attack[p.pattern_id] = p.attack_ids
+
+
+def clear_custom_patterns() -> None:
+    _custom.clear()
+    _custom_attack.clear()
+
+
+def attack_ids_of(pattern_id: str) -> tuple[str, ...]:
+    """MITRE ATT&CK tactic and technique ids for a pattern id (empty if unknown)."""
+    if pattern_id in _custom_attack:
+        return _custom_attack[pattern_id]
+    if pattern_id in _builtin():
+        return tuple(_builtin()[pattern_id].attack_ids)
+    return _PSEUDO_ATTACK.get(pattern_id, ())
 
 
 def _lookup(pattern_id: str) -> tuple[str, str, str] | None:
@@ -169,7 +196,8 @@ def to_sarif(findings: Sequence[Finding]) -> dict[str, Any]:
                 "properties": {
                     "category": category_of(f),
                     "security-severity": _SARIF_SCORE[sev],
-                    "tags": ["security", "iam", "privilege-escalation"],
+                    "tags": ["security", "iam", "privilege-escalation",
+                             *(f"mitre-attack:{a}" for a in attack_ids_of(f.pattern_id))],
                 },
             }
         steps = " -> ".join(
@@ -216,7 +244,7 @@ def to_sarif(findings: Sequence[Finding]) -> dict[str, Any]:
 
 CSV_COLUMNS = (
     "account_id", "identity_arn", "pattern_id", "severity", "category", "confidence_level",
-    "confidence_score", "path_length", "path", "finding_id", "detected_at", "title",
+    "confidence_score", "path_length", "path", "finding_id", "detected_at", "title", "mitre_attack",
 )
 
 
@@ -229,6 +257,7 @@ def to_csv(findings: Sequence[Finding]) -> str:
             f.account_id, f.analyzed_arn, f.pattern_id, severity_of(f), category_of(f),
             f.confidence.level.value, f"{f.confidence.score:.3f}", f.path_length,
             " > ".join(s.action for s in f.attack_path), f.finding_id, f.detected_at, f.title,
+            ";".join(attack_ids_of(f.pattern_id)),
         ])
     return out.getvalue()
 

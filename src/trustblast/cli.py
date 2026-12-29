@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +27,9 @@ from .export import (
     all_findings,
     breaches_threshold,
     filter_account_scan,
+    clear_custom_patterns,
     filter_finding_set,
+    register_patterns,
     write_outputs,
 )
 from .findings import FindingSet
@@ -157,6 +159,33 @@ def _auth_options(f):  # type: ignore[no-untyped-def]
     for opt in reversed(opts):
         f = opt(f)
     return f
+
+
+def _pattern_options(f):  # type: ignore[no-untyped-def]
+    return click.option(
+        "--custom-patterns", "custom_patterns", multiple=True, type=click.Path(),
+        metavar="PATH",
+        help="Extra escalation patterns: a YAML file or a directory of .yaml/.yml files in the same "
+             "format as the built-in set (see 'Adding Custom Patterns' in the README). Repeatable.",
+    )(f)
+
+
+def _apply_custom_patterns(paths: Sequence[str]) -> None:
+    """Load --custom-patterns and register them for detection and for severity lookups."""
+    from .patterns import PatternFileError, load_custom_patterns, set_extra_patterns
+
+    clear_custom_patterns()
+    if not paths:
+        set_extra_patterns([])
+        return
+    try:
+        custom = load_custom_patterns(paths)
+    except PatternFileError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    set_extra_patterns(custom)
+    register_patterns(custom)
+    console.print(f"[dim]Custom patterns: {len(custom)} loaded[/dim]")
 
 
 def _apply_auth(kw: dict[str, Any]) -> None:
@@ -316,12 +345,12 @@ def _apply_context(context_items: tuple[str, ...], replay: bool = False) -> None
 @main.command("analyze")
 @click.argument("arn", required=False, default=None)
 @click.option(
-    "--region", default="us-east-1", show_default=True,
+    "--region", "-r", default="us-east-1", show_default=True,
     help="AWS region for API calls",
 )
-@click.option("--profile", default=None, help="AWS CLI profile name")
+@click.option("--profile", "-p", default=None, help="AWS CLI profile name")
 @click.option(
-    "--output",
+    "--output", "-o",
     type=click.Choice(["terminal", "json"]),
     default="terminal",
     show_default=True,
@@ -392,6 +421,7 @@ def _apply_context(context_items: tuple[str, ...], replay: bool = False) -> None
 )
 @_context_option
 @_auth_options
+@_pattern_options
 @_report_options
 def analyze_cmd(
     arn: str | None,
@@ -415,6 +445,7 @@ def analyze_cmd(
     """Analyze an IAM role or user ARN for privilege escalation paths."""
     _apply_context(context_items, replay=bool(from_snapshot))
     _apply_auth(report_kw)
+    _apply_custom_patterns(report_kw.get("custom_patterns") or ())
     _apply_suppression_rules(report_kw)
     # Parse regions
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
@@ -756,9 +787,21 @@ def patterns_group() -> None:
 
 
 @patterns_group.command("list")
-def patterns_list() -> None:
+@_pattern_options
+@click.option("--output", "-o", type=click.Choice(["table", "json"]), default="table", show_default=True,
+              help="json lists id, severity, category and ATT&CK ids for scripting.")
+def patterns_list(custom_patterns: tuple[str, ...], output: str) -> None:
     """List all loaded escalation patterns."""
+    _apply_custom_patterns(custom_patterns)
     patterns = load_builtin_patterns()
+    if output == "json":
+        click.echo(json.dumps([
+            {"id": p.pattern_id, "name": p.name, "severity": p.severity, "category": p.category,
+             "steps": len(p.steps), "confidence_base": p.base_confidence,
+             "mitre_attack": list(p.attack_ids), "source": p.source}
+            for p in sorted(patterns, key=lambda x: x.pattern_id)
+        ], indent=2))
+        return
     table = Table(title="Escalation Patterns", show_lines=True)
     table.add_column("ID", style="cyan", no_wrap=True)
     table.add_column("Name", style="bold")
@@ -766,6 +809,7 @@ def patterns_list() -> None:
     table.add_column("Category")
     table.add_column("Steps", justify="right")
     table.add_column("Base Conf", justify="right")
+    table.add_column("ATT&CK")
 
     severity_colors = {
         "CRITICAL": "red",
@@ -783,6 +827,7 @@ def patterns_list() -> None:
             p.category,
             str(len(p.steps)),
             f"{p.base_confidence:.2f}",
+            ", ".join(p.attack_ids),
         )
 
     console.print(table)
@@ -794,10 +839,10 @@ def patterns_list() -> None:
 # ---------------------------------------------------------------------------
 
 @main.command("scan-account")
-@click.option("--region", default="us-east-1", show_default=True)
-@click.option("--profile", default=None)
+@click.option("--region", "-r", default="us-east-1", show_default=True)
+@click.option("--profile", "-p", default=None)
 @click.option(
-    "--output",
+    "--output", "-o",
     type=click.Choice(["terminal", "json"]),
     default="terminal",
     show_default=True,
@@ -855,6 +900,7 @@ def patterns_list() -> None:
 )
 @_context_option
 @_auth_options
+@_pattern_options
 @_report_options
 def scan_account_cmd(
     region: str,
@@ -878,6 +924,7 @@ def scan_account_cmd(
     """Analyze ALL IAM identities in the account. Builds full permission graph."""
     _apply_context(context_items)
     _apply_auth(report_kw)
+    _apply_custom_patterns(report_kw.get("custom_patterns") or ())
     _apply_suppression_rules(report_kw)
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
     try:
@@ -1267,8 +1314,8 @@ def diff_cmd(baseline: str, current: str, output: str, output_file: str | None,
 @click.option("--min-severity", type=click.Choice(["CRITICAL", "HIGH", "MEDIUM", "LOW"]),
               default="HIGH", show_default=True,
               help="Minimum finding severity to trigger an alert")
-@click.option("--region",       default="us-east-1", show_default=True)
-@click.option("--profile",      default=None)
+@click.option("--region", "-r", default="us-east-1", show_default=True)
+@click.option("--profile", "-p", default=None)
 @click.option("--max-hops",     default=5, show_default=True)
 @click.option("--min-confidence", default=0.1, show_default=True)
 @click.option("--scp-file",     type=click.Path(exists=True), default=None)
