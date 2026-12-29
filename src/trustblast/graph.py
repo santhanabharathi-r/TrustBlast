@@ -58,6 +58,9 @@ class IdentityNode:
             "policy_type":       p.policy_type,
             "policy_version_id": p.policy_version_id,
             "retrieved_at":      p.retrieved_at,
+            "not_actions":       p.not_actions,
+            "not_resources":     p.not_resources,
+            "conditional_denies": p.conditional_denies,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,6 +103,9 @@ class IdentityNode:
             policy_type=p.get("policy_type", "identity_managed"),
             policy_version_id=p.get("policy_version_id", ""),
             retrieved_at=p.get("retrieved_at", ""),
+            not_actions=p.get("not_actions", []),
+            not_resources=p.get("not_resources", []),
+            conditional_denies=p.get("conditional_denies", []),
         )
 
     @classmethod

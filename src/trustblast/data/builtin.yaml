@@ -50,16 +50,11 @@ patterns:
       Require IMDSv2 on all instances. Audit instance profiles for excess permissions.
     steps:
       - step_id: 1
-        description: Launch EC2 instance with privileged instance profile
+        description: Launch EC2 instance with an existing privileged instance profile
         required_permissions:
           - action: "iam:PassRole"
             resource_match: "*"
           - action: "ec2:RunInstances"
-            resource_match: "*"
-      - step_id: 2
-        description: Associate IAM role with instance profile
-        required_permissions:
-          - action: "iam:AddRoleToInstanceProfile"
             resource_match: "*"
 
   - id: passrole_ecs
@@ -172,11 +167,12 @@ patterns:
             resource_match: "*"
 
   - id: create_policy_version
-    name: Create and Set Default Policy Version
+    name: Create Policy Version (set as default)
     description: >
-      An identity with iam:CreatePolicyVersion and iam:SetDefaultPolicyVersion can
-      inject a new policy version with admin permissions and set it as the default,
-      effectively granting themselves or other principals unrestricted access.
+      An identity with iam:CreatePolicyVersion can create a new version of a customer-managed
+      policy with admin permissions and set it as the default in the same call
+      (create-policy-version --set-as-default), effectively granting itself or other
+      principals unrestricted access. iam:SetDefaultPolicyVersion is NOT required.
     category: direct_iam
     severity: CRITICAL
     confidence_base: 0.90
@@ -184,19 +180,13 @@ patterns:
     references:
       - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
     remediation: >
-      Remove iam:CreatePolicyVersion and iam:SetDefaultPolicyVersion from all
-      non-administrator roles. Implement policy change approval workflows.
+      Remove iam:CreatePolicyVersion from all non-administrator roles. Implement policy change approval workflows.
       Enable AWS Config rule to detect unexpected policy version changes.
     steps:
       - step_id: 1
-        description: Create a new policy version with escalated permissions
+        description: Create a new policy version with escalated permissions, as the default
         required_permissions:
           - action: "iam:CreatePolicyVersion"
-            resource_match: "*"
-      - step_id: 2
-        description: Set the new version as the default policy version
-        required_permissions:
-          - action: "iam:SetDefaultPolicyVersion"
             resource_match: "*"
 
   - id: attach_policy
@@ -573,12 +563,12 @@ patterns:
   # ---------------------------------------------------------------------------
 
   - id: passrole_sagemaker
-    name: PassRole to SageMaker Training/Processing Job
+    name: PassRole to SageMaker Training Job
     description: >
-      An identity with iam:PassRole and sagemaker:CreateTrainingJob or
-      sagemaker:CreateProcessingJob can create a SageMaker job with an admin
-      execution role and retrieve admin credentials from the container metadata
-      endpoint.
+      An identity with iam:PassRole and sagemaker:CreateTrainingJob can create a
+      SageMaker training job with an admin execution role and retrieve admin
+      credentials from the container metadata endpoint. (Processing jobs and
+      notebook instances are separate patterns.)
     category: compute_passrole
     severity: HIGH
     confidence_base: 0.78
@@ -2728,4 +2718,160 @@ patterns:
         description: Replace Cognito identity pool unauthenticated role with admin role
         required_permissions:
           - action: "cognito-identity:SetIdentityPoolRoles"
+            resource_match: "*"
+
+  # ---------------------------------------------------------------------------
+  # Added from the IAM-Vulnerable benchmark (BishopFox/iam-vulnerable scenarios)
+  # ---------------------------------------------------------------------------
+
+  - id: set_default_policy_version
+    name: Set Existing Default Policy Version
+    description: >
+      An identity with iam:SetDefaultPolicyVersion can switch a customer-managed policy back
+      to an older, more permissive version, if one exists. Unlike create_policy_version this
+      needs a pre-existing privileged non-default version, so confidence is lower.
+    category: direct_iam
+    severity: HIGH
+    confidence_base: 0.60
+    outcome: Re-activate a previously defined, more permissive policy version
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://github.com/BishopFox/iam-vulnerable
+    remediation: >
+      Remove iam:SetDefaultPolicyVersion from non-administrators. Delete obsolete policy
+      versions so no privileged non-default version remains.
+    steps:
+      - step_id: 1
+        description: Make an older, more permissive policy version the default
+        required_permissions:
+          - action: "iam:SetDefaultPolicyVersion"
+            resource_match: "*"
+
+  - id: passrole_lambda_event_source
+    name: PassRole to Lambda, Triggered by an Event Source
+    description: >
+      An identity with iam:PassRole, lambda:CreateFunction and lambda:CreateEventSourceMapping
+      can create a function with a privileged execution role and trigger it from an event
+      source (for example a DynamoDB stream) instead of invoking it directly.
+    category: compute_passrole
+    severity: CRITICAL
+    confidence_base: 0.70
+    outcome: Execute code as the passed Lambda execution role
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://github.com/BishopFox/iam-vulnerable
+    remediation: >
+      Restrict iam:PassRole to specific non-admin execution roles and add an
+      iam:PassedToService condition. Restrict lambda:CreateEventSourceMapping.
+    steps:
+      - step_id: 1
+        description: Create a function with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "lambda:CreateFunction"
+            resource_match: "*"
+      - step_id: 2
+        description: Trigger it through an event source mapping
+        required_permissions:
+          - action: "lambda:CreateEventSourceMapping"
+            resource_match: "*"
+
+  - id: glue_update_dev_endpoint
+    name: Update Existing Glue Dev Endpoint
+    description: >
+      An identity with glue:UpdateDevEndpoint can add its own SSH public key to an existing Glue
+      development endpoint, then log in and use the endpoint's (potentially privileged) role
+      credentials. No iam:PassRole is needed; an endpoint with a privileged role must exist.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.65
+    outcome: Obtain credentials of the role attached to an existing Glue dev endpoint
+    references:
+      - https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+      - https://github.com/BishopFox/iam-vulnerable
+    remediation: >
+      Restrict glue:UpdateDevEndpoint and glue:GetDevEndpoint. Avoid privileged roles on dev
+      endpoints and delete unused endpoints.
+    steps:
+      - step_id: 1
+        description: Add an attacker SSH key to an existing dev endpoint
+        required_permissions:
+          - action: "glue:UpdateDevEndpoint"
+            resource_match: "*"
+
+  - id: cloudformation_update_stack
+    name: Update Existing CloudFormation Stack
+    description: >
+      An identity with cloudformation:UpdateStack can change the template of an existing stack
+      so that CloudFormation, using the stack's service role, creates privileged resources. No
+      iam:PassRole is needed when the stack already has a privileged service role.
+    category: cross_service
+    severity: HIGH
+    confidence_base: 0.65
+    outcome: Create resources with the permissions of the stack's service role
+    references:
+      - https://github.com/BishopFox/iam-vulnerable
+    remediation: >
+      Restrict cloudformation:UpdateStack to specific stacks. Give stack service roles only the
+      permissions their templates need.
+    steps:
+      - step_id: 1
+        description: Update a stack that runs with a privileged service role
+        required_permissions:
+          - action: "cloudformation:UpdateStack"
+            resource_match: "*"
+
+  - id: passrole_sagemaker_notebook
+    name: PassRole to SageMaker Notebook Instance
+    description: >
+      An identity with iam:PassRole and sagemaker:CreateNotebookInstance can launch a notebook
+      with a privileged execution role, then open it through a presigned URL and run code
+      under that role.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.78
+    outcome: Execute code as the privileged SageMaker execution role
+    references:
+      - https://github.com/BishopFox/iam-vulnerable
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html
+    remediation: >
+      Restrict iam:PassRole to non-admin SageMaker execution roles with an iam:PassedToService
+      condition. Restrict sagemaker:CreatePresignedNotebookInstanceUrl.
+    steps:
+      - step_id: 1
+        description: Create a notebook instance with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "sagemaker:CreateNotebookInstance"
+            resource_match: "*"
+      - step_id: 2
+        description: Open the notebook through a presigned URL
+        required_permissions:
+          - action: "sagemaker:CreatePresignedNotebookInstanceUrl"
+            resource_match: "*"
+
+  - id: passrole_sagemaker_processing
+    name: PassRole to SageMaker Processing Job
+    description: >
+      An identity with iam:PassRole and sagemaker:CreateProcessingJob can run a processing job
+      with a privileged execution role and read that role's credentials from inside the job.
+    category: compute_passrole
+    severity: HIGH
+    confidence_base: 0.75
+    outcome: Execute code as the privileged SageMaker execution role
+    references:
+      - https://github.com/BishopFox/iam-vulnerable
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html
+    remediation: >
+      Restrict iam:PassRole to non-admin SageMaker execution roles with an iam:PassedToService
+      condition. Restrict sagemaker:CreateProcessingJob.
+    steps:
+      - step_id: 1
+        description: Run a processing job with a privileged execution role
+        required_permissions:
+          - action: "iam:PassRole"
+            resource_match: "*"
+          - action: "sagemaker:CreateProcessingJob"
             resource_match: "*"

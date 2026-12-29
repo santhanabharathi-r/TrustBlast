@@ -38,6 +38,8 @@ class AdminAccessChecker:
 
         # Check effective permissions for wildcard admin
         for perm in node.effective_permissions:
+            if perm.not_actions or perm.not_resources:
+                continue  # "Allow everything except X" is not full admin; patterns assess the gap
             if perm.action == "*" and perm.resource == "*":
                 evidence.append(f"wildcard from {perm.source}")
             elif perm.action.lower() == "iam:*" and perm.resource == "*":

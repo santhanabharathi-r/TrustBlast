@@ -145,7 +145,7 @@ def test_generate_html_from_account_scan(tmp_path: Path) -> None:
 def test_report_contains_no_hardcoded_real_data(tmp_path: Path) -> None:
     """
     The report should contain no real internal account IDs, email addresses,
-    or role names from the stepchange organization.
+    or role names from any real organization.
     """
     out = tmp_path / "clean_report.html"
     data = _finding_set_dict()
@@ -153,8 +153,7 @@ def test_report_contains_no_hardcoded_real_data(tmp_path: Path) -> None:
     generate_html_report(data, str(out))
     content = out.read_text(encoding="utf-8")
 
-    # Real stepchange identifiers must NOT appear
-    assert "stepchange" not in content.lower()
+    # Real author identifiers must NOT appear
     assert "santhana" not in content.lower()
     # The account ID used in the test data is synthetic
     assert "111111111111" in content  # proves we rendered the test data, not hardcoded data

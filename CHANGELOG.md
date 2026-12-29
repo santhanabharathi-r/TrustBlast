@@ -1,0 +1,46 @@
+# Changelog
+
+## Unreleased
+### Added
+- **IAM-Vulnerable benchmark** (`benchmarks/iam_vulnerable`, report in `docs/benchmarks/iam-vulnerable.md`): offline
+  moto-based harness, self-labelled. Baseline 71.2% recall -> 100% after fixes (development-set result; see caveats).
+- Six patterns: `set_default_policy_version`, `passrole_lambda_event_source`, `glue_update_dev_endpoint`,
+  `cloudformation_update_stack`, `passrole_sagemaker_notebook`, `passrole_sagemaker_processing` (101 total).
+- Trust-only same-account assume-role edges: an explicit principal ARN in a role's trust policy needs no
+  `sts:AssumeRole` in the caller's own policies.
+- `aws:CurrentTime`, `aws:EpochTime`, `aws:TokenIssueTime` evaluated against the current time.
+- **IAM condition evaluator** (`trustblast/conditions.py`): three-valued (TRUE/FALSE/UNKNOWN) evaluation of
+  `String*`, `Arn*`, `Numeric*`, `Date*`, `Bool`, `IpAddress`, `Null`, `IfExists`, `ForAnyValue`/`ForAllValues`
+  and policy variables. Identity keys (`aws:PrincipalArn/Account/Type`, `aws:username`) are decided exactly;
+  attacker-chosen keys (region, transport, request tags, `iam:PassedToService`) are treated as attacker-controlled.
+- `--context KEY=VALUE` on `analyze` and `scan-account` to assume an attacker context (source IP, MFA, ...).
+- Conditions are now evaluated for Allow statements, conditional Denies, trust policies and SCPs.
+### Changed
+- Confidence is only capped at 0.5 for conditions that are genuinely undecidable, and only those keys are
+  listed. Previously any condition key capped confidence. Provably unsatisfiable Allow conditions now remove the
+  permission; provably unavoidable conditional Denies remove it too.
+- Trust-policy statements with an unsatisfiable condition (e.g. `aws:PrincipalAccount` mismatch) no longer yield
+  an `ASSUME_ROLE` edge; undecidable ones are reported as `trust:<key>`.
+- SCP Deny conditions are evaluated per principal (e.g. "deny unless caller is OrgAdmin") instead of always
+  being treated as unknown.
+### Fixed
+- `create_policy_version` no longer requires `iam:SetDefaultPolicyVersion`; `passrole_ec2` no longer requires
+  `iam:AddRoleToInstanceProfile`.
+- IAM write actions whose Resource is an AWS-managed policy (or the wrong entity type) no longer count as usable.
+- **Conditional `Deny` statements no longer delete permissions.** A `Deny` with a `Condition` (force-MFA,
+  source-IP allow-list, region lock) only applies when the condition holds, but was treated as unconditional,
+  hiding real escalation paths. The permission is now kept and the deny recorded; affected findings show
+  `deny_if:<condition-key>` in their conditions and are capped at confidence 0.5. Unconditional denies are unchanged.
+- **`NotAction` / `NotResource` were ignored in identity policies and permission boundaries.** Identities
+  granted via `Allow + NotAction` (e.g. PowerUserAccess-style policies) were under-reported. They are now
+  modelled as a wildcard with exclusions; pattern matching, PassRole, `sts:AssumeRole`, deny filtering and
+  boundaries honour them. Snapshots persist the exclusions (old snapshots still load).
+- **SCP `Deny + NotAction` was inverted.** It was read as "deny the listed actions" instead of "deny everything
+  except them", which could mark real escalation paths as SCP-eliminated. `Deny + NotResource` is handled too.
+- `Allow NotAction` is no longer treated as full admin; escalation patterns assess what remains.
+- `pyproject.toml`: `classifiers`/`dependencies` were nested under `[project.urls]`, breaking `pip install`.
+- Built-in patterns YAML is now packaged at `trustblast/data/builtin.yaml`; wheel installs no longer crash.
+- Docker image/compose no longer reference a non-existent `serve` command.
+- Added missing `py.typed` marker.
+### Added
+- GitHub Actions CI (3.11–3.13 matrix, wheel smoke test, Docker build), SECURITY.md, CONTRIBUTING.md.

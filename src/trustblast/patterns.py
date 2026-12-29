@@ -16,7 +16,8 @@ import yaml
 from .domain import Permission
 
 
-BUILTIN_PATTERNS_PATH = Path(__file__).parent.parent.parent / "patterns" / "builtin.yaml"
+# Packaged inside the wheel so it works after `pip install`, not just from a checkout.
+BUILTIN_PATTERNS_PATH = Path(__file__).parent / "data" / "builtin.yaml"
 
 # Module-level pattern file version — populated by load_yaml()
 PATTERN_FILE_VERSION: str = "unknown"
@@ -31,8 +32,11 @@ class PermissionRequirement:
     def is_satisfied_by(self, perms: list[Permission]) -> bool:
         """True if any Permission in perms satisfies this requirement."""
         for p in perms:
-            if _action_matches(p.action, self.action):
-                if p.resource == "*" or fnmatch.fnmatch(p.resource, self.resource_match):
+            if p.covers_action(self.action):
+                if p.resource == "*":
+                    if not p.resource_excluded(self.resource_match):
+                        return True
+                elif fnmatch.fnmatch(p.resource, self.resource_match):
                     return True
         return False
 

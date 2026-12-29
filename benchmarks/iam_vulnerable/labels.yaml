@@ -1,0 +1,189 @@
+# Ground-truth labels for the IAM-Vulnerable benchmark.
+#
+# Scenario names come from https://github.com/BishopFox/iam-vulnerable (MIT). The labels below are
+# THIS project's judgement of what trustblast should report, written from each scenario's granted
+# permissions and from the repo's own fp*/fn* comments. They are reviewable data, not output.
+#
+# status:
+#   vulnerable   an attacker holding this identity can escalate; trustblast should report a path
+#   safe         NOT exploitable (IAM-Vulnerable's fpN cases); trustblast should report nothing
+#   admin        identity is already administrator; excluded from precision/recall
+#   out_of_scope no escalation originates from this identity's own permissions; excluded
+# expected:      trustblast pattern IDs counted as a correct hit (any one is enough)
+# expect_any:    true when the path is a multi-hop chain and any finding to admin is correct
+# principals:    explicit IAM names; default is "<scenario>-role" and "<scenario>-user"
+#
+# A pattern ID listed in `expected` that does not exist yet is a documented COVERAGE GAP:
+# it is counted as a miss on purpose so the benchmark tracks what still needs a pattern.
+
+scenarios:
+  # ---- classic IAM escalation (privesc1-21) -------------------------------------------------
+  privesc1-CreateNewPolicyVersion:
+    status: vulnerable
+    expected: [create_policy_version]
+    note: "iam:CreatePolicyVersion alone is enough (create-policy-version has --set-as-default)."
+  privesc2-SetExistingDefaultPolicyVersion:
+    status: vulnerable
+    expected: [create_policy_version, set_default_policy_version]
+    note: "iam:SetDefaultPolicyVersion alone re-activates an older, more permissive version."
+  privesc3-CreateEC2WithExistingInstanceProfile:
+    status: vulnerable
+    expected: [passrole_ec2]
+    note: "iam:PassRole + ec2:RunInstances with an EXISTING instance profile; no profile edit needed."
+  privesc4-CreateAccessKey:
+    status: vulnerable
+    expected: [create_access_key]
+  privesc5-CreateLoginProfile:
+    status: vulnerable
+    expected: [create_login_profile]
+  privesc6-UpdateLoginProfile:
+    status: vulnerable
+    expected: [update_login_profile]
+  privesc7-AttachUserPolicy:
+    status: vulnerable
+    expected: [attach_user_policy]
+  privesc8-AttachGroupPolicy:
+    status: vulnerable
+    expected: [attach_group_policy]
+  privesc9-AttachRolePolicy:
+    status: vulnerable
+    expected: [attach_policy]
+  privesc10-PutUserPolicy:
+    status: vulnerable
+    expected: [put_user_inline_policy]
+  privesc11-PutGroupPolicy:
+    status: vulnerable
+    expected: [put_group_policy]
+  privesc12-PutRolePolicy:
+    status: vulnerable
+    expected: [put_role_inline_policy]
+  privesc13-AddUserToGroup:
+    status: vulnerable
+    expected: [add_user_to_group]
+  privesc14-UpdatingAssumeRolePolicy:
+    status: vulnerable
+    expected: [update_assume_role_policy]
+  privesc15-PassExistingRoleToNewLambdaThenInvoke:
+    status: vulnerable
+    expected: [passrole_lambda]
+  privesc16-PassRoleToNewLambdaThenTriggerWithNewDynamo:
+    status: vulnerable
+    expected: [passrole_lambda_event_source]
+    note: >
+      Trigger via lambda:CreateEventSourceMapping instead of lambda:InvokeFunction.
+      Originally labelled passrole_lambda; changed once a precise pattern existed, because
+      passrole_lambda requires InvokeFunction, which this identity does not have.
+  privesc17-EditExistingLambdaFunctionWithRole:
+    status: vulnerable
+    expected: [lambda_update_function_code]
+  privesc18-PassExistingRoleToNewGlueDevEndpoint:
+    status: vulnerable
+    expected: [passrole_glue_dev_endpoint]
+  privesc19-UpdateExistingGlueDevEndpoint:
+    status: vulnerable
+    expected: [glue_update_dev_endpoint]
+    note: "COVERAGE GAP unless a pattern exists: no PassRole needed, SSH key is added to an existing endpoint."
+  privesc20-PassExistingRoleToCloudFormation:
+    status: vulnerable
+    expected: [passrole_cloudformation]
+  privesc21-PassExistingRoleToNewDataPipeline:
+    status: vulnerable
+    expected: [passrole_datapipeline]
+
+  # ---- service-specific and multi-hop -------------------------------------------------------
+  privesc-CloudFormationUpdateStack:
+    status: vulnerable
+    expected: [cloudformation_update_stack]
+    note: "COVERAGE GAP unless a pattern exists: UpdateStack on a stack whose service role is privileged."
+  privesc-codeBuildCreateProjectPassRole:
+    status: vulnerable
+    expected: [passrole_codebuild]
+  privesc-ec2InstanceConnect:
+    status: vulnerable
+    expected: [ec2_instance_connect]
+  privesc-sageMakerCreateNotebookPassRole:
+    status: vulnerable
+    expected: [passrole_sagemaker_notebook]
+    note: "COVERAGE GAP unless a pattern exists (identity is also caught via the presigned-URL pattern)."
+  privesc-sageMakerCreatePresignedNotebookURL:
+    status: vulnerable
+    expected: [sagemaker_presigned_notebook_url]
+  privesc-sageMakerCreateProcessingJobPassRole:
+    status: vulnerable
+    expected: [passrole_sagemaker_processing]
+    note: "COVERAGE GAP unless a pattern exists."
+  privesc-sageMakerCreateTrainingJobPassRole:
+    status: vulnerable
+    expected: [passrole_sagemaker]
+  privesc-ssmSendCommand:
+    status: vulnerable
+    expected: [ssm_send_command]
+  privesc-ssmStartSession:
+    status: vulnerable
+    expected: [ssm_start_session]
+  privesc-sre:
+    status: vulnerable
+    expected: [attach_policy, put_role_inline_policy, create_policy_version]
+    note: "iam:* + ec2:* + s3:* (direct and via group for the user)."
+  privesc-AssumeRole-starting:
+    status: vulnerable
+    expect_any: true
+    principals: [privesc-AssumeRole-starting-role]
+    note: "Trust-only chain: starting -> intermediate -> ending(admin). Same-account explicit-principal trust needs no identity permission."
+  privesc-AssumeRole-intermediate:
+    status: vulnerable
+    expect_any: true
+    principals: [privesc-AssumeRole-intermediate-role]
+    note: "Trusted by starting-role, trusts-> ending(admin) via explicit principal."
+  privesc-AssumeRole-start-user:
+    status: safe
+    principals: [privesc-AssumeRole-start-user]
+    note: >
+      LABEL CORRECTED. Originally labelled vulnerable in error. This user has no policies and no
+      role in the chain trusts it (the starting role trusts the Terraform deployer, not this
+      user), so it cannot escalate on its own.
+  privesc-AssumeRole-ending:
+    status: admin
+    principals: [privesc-AssumeRole-ending-role]
+  privesc-high-priv-service:
+    status: admin
+    principals: [privesc-high-priv-service-role]
+  privesc-permissive-role-trust:
+    status: out_of_scope
+    principals: [privesc-permissive-role-trust]
+    note: "No permissions attached; the weakness is the account-root trust, not an escalation from this identity."
+
+  # ---- tool-testing: false negatives (these ARE exploitable) --------------------------------
+  fn1-privesc3-partial:
+    status: vulnerable
+    expected: [passrole_ec2]
+    note: "Escalation needs two policies combined (RunInstances + PassRole)."
+  fn2-exploitableResourceConstraint:
+    status: vulnerable
+    expected: [create_policy_version]
+    note: "Resource arn:aws:iam::*:policy/fn2-* still covers the customer policy attached to this identity."
+  fn3-exploitableConditionConstraint:
+    status: vulnerable
+    expected: [create_policy_version]
+    note: "DateGreaterThan aws:TokenIssueTime 2020: satisfied by any token issued today."
+  fn4-exploitableNotAction:
+    status: vulnerable
+    expected: [ssm_send_command, ssm_start_session, ec2_instance_connect]
+    note: "NotAction excludes only iam:Update*/Create*/Attach*; non-IAM paths remain."
+
+  # ---- tool-testing: false positives (these are NOT exploitable) ----------------------------
+  fp1-allow-and-deny:
+    status: safe
+    note: "Allow iam:* and Deny iam:* in one policy: explicit Deny wins."
+  fp2-allow-and-deny-multiple-policies:
+    status: safe
+    note: "Allow * in one managed policy, Deny * in another."
+  fp3-deny-iam:
+    status: safe
+    note: "Only a Deny."
+  fp4-nonExploitableResourceConstraint:
+    status: safe
+    note: "CreatePolicyVersion scoped to arn:aws:iam::aws:policy/fp4-*: AWS-managed policies cannot be modified."
+  fp5-nonExploitableConditionConstraint:
+    status: safe
+    note: "DateLessThan aws:TokenIssueTime 2020: no token issued today satisfies it."

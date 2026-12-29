@@ -188,3 +188,42 @@ class Permission:
     policy_type:        str  = "identity_managed"           # PolicyType value string
     policy_version_id:  str  = ""                           # e.g. "v3"; empty for inline
     retrieved_at:       str  = ""                           # ISO-8601 UTC
+    # NotAction / NotResource support. An `Allow` + `NotAction: [X]` statement is stored as
+    # action="*" with not_actions=[X] ("everything except X"). Same idea for NotResource.
+    not_actions:        list = field(default_factory=list)
+    not_resources:      list = field(default_factory=list)
+    # Conditional Deny statements that cover this permission but may not apply at runtime
+    # (e.g. "deny unless MFA / from corp IP"). Each: {"source", "statement_index", "condition_keys"}.
+    conditional_denies: list = field(default_factory=list)
+
+    def covers_action(self, required: str) -> bool:
+        """True if this permission's action (honouring NotAction exclusions) covers `required`."""
+        from .patterns import _action_matches
+        if not _action_matches(self.action, required):
+            return False
+        return not any(action_excluded_by(na, required) for na in self.not_actions)
+
+    def resource_excluded(self, resource: str) -> bool:
+        """True if a NotResource entry excludes `resource` (concrete ARN or pattern)."""
+        import fnmatch
+        return any(
+            nr == "*" or fnmatch.fnmatchcase(resource, nr)
+            for nr in self.not_resources
+        )
+
+
+def action_excluded_by(excluded_pattern: str, action: str) -> bool:
+    """
+    True if a NotAction entry fully covers `action`. One-directional on purpose: an exclusion
+    only removes an action it definitely covers (`iam:Pass*` removes `iam:PassRole`), never an
+    action it merely overlaps with, so exclusions never over-remove.
+    """
+    import fnmatch
+    ep, a = excluded_pattern.lower(), action.lower()
+    if ep == "*":
+        return True
+    if ":" not in ep or ":" not in a:
+        return ep == a
+    e_svc, e_name = ep.split(":", 1)
+    a_svc, a_name = a.split(":", 1)
+    return fnmatch.fnmatchcase(a_svc, e_svc) and fnmatch.fnmatchcase(a_name, e_name)

@@ -3,7 +3,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![AWS Calls: Read-Only](https://img.shields.io/badge/AWS%20calls-read--only-green.svg)](#required-aws-permissions)
-[![Tests](https://img.shields.io/badge/tests-262%20passing-brightgreen.svg)](#development)
+[![CI](https://github.com/santhana/trustblast/actions/workflows/ci.yml/badge.svg)](https://github.com/santhana/trustblast/actions/workflows/ci.yml)
 [![Patterns](https://img.shields.io/badge/patterns-95%20escalation-orange.svg)](#escalation-patterns)
 [![Services](https://img.shields.io/badge/services-50%2B%20AWS-lightblue.svg)](#service-coverage)
 
@@ -79,7 +79,7 @@ Never commit raw scan output to a public repository. The `.gitignore` in this re
 - **`iam:PassedToService` evaluated deterministically.** `PassRole` scoped to `lambda.amazonaws.com` eliminates `passrole_ec2` entirely — not downgraded, removed.
 - **Trust policies validated.** An `ASSUME_ROLE` edge is only added when the target role's trust policy actually allows the source principal.
 - **`finding_id` is a deterministic SHA-256** of the path structure. Same infrastructure = same IDs across runs, branches, and team members. CI diffs work.
-- **95 patterns across 50+ services** — compute, data, AI/ML, supply chain, defense evasion, federation. All YAML data; extend without code changes.
+- **101 patterns across 50+ services** — compute, data, AI/ML, supply chain, defense evasion, federation. All YAML data; extend without code changes.
 - **No telemetry.** Data never leaves your machine.
 
 ---
@@ -599,7 +599,7 @@ trustblast report generate scan.json --anonymize --output public-report.html
 # Suppress an accepted-risk finding
 trustblast suppress add FINDING_ID --reason "accepted risk"
 
-# List all 95 patterns
+# List all 101 patterns
 trustblast patterns list
 ```
 
@@ -628,6 +628,7 @@ Analyze an IAM role or user ARN for privilege escalation paths. If `ARN` is omit
 | `--resource-policies` | false | Collect resource-based policies (Lambda, S3, SQS, SNS) as additional sources |
 | `--no-auto-scp` | false | Disable automatic SCP collection from Organizations API |
 | `--show-suppressed` | false | Include suppressed findings in output |
+| `--context KEY=VALUE` | None | Assume an attacker/request context for condition evaluation (repeatable), e.g. `aws:SourceIp=203.0.113.5`. See [Condition Evaluation](#condition-evaluation) |
 
 ### `trustblast scan-account`
 
@@ -648,6 +649,7 @@ Analyze all IAM users and roles in the account.
 | `--regions` | None | Comma-separated regions for resource validation |
 | `--resource-policies` / `--no-resource-policies` | enabled | Collect resource-based policies (Lambda, S3, SQS, SNS). Disable with `--no-resource-policies` |
 | `--show-suppressed` | false | Include suppressed findings in output |
+| `--context KEY=VALUE` | None | Assume an attacker/request context for condition evaluation (repeatable), e.g. `aws:SourceIp=203.0.113.5`. See [Condition Evaluation](#condition-evaluation) |
 
 ### `trustblast diff BASELINE CURRENT`
 
@@ -706,7 +708,7 @@ Continuously scan on a schedule and alert on new escalation paths. Saves each sc
 
 ### `trustblast patterns list`
 
-Lists all 95 loaded escalation patterns with ID, name, severity, category, step count, and base confidence score.
+Lists all 101 loaded escalation patterns with ID, name, severity, category, step count, and base confidence score.
 
 ---
 
@@ -838,7 +840,7 @@ One panel per finding. Border color indicates confidence (red = HIGH, yellow = M
 
 ## Escalation Patterns
 
-trustblast ships **95 built-in patterns** across multiple categories. All patterns are YAML data in `patterns/builtin.yaml` — new techniques require no code changes. Run `trustblast patterns list` for the full catalog.
+trustblast ships **101 built-in patterns** across multiple categories. All patterns are YAML data in `src/trustblast/data/builtin.yaml` — new techniques require no code changes. Run `trustblast patterns list` for the full catalog.
 
 ### Direct IAM Manipulation (13 patterns)
 
@@ -944,7 +946,7 @@ trustblast ships **95 built-in patterns** across multiple categories. All patter
 | `organizations_invite_account` | `organizations:InviteAccountToOrganization` | HIGH |
 | `lakeformation_grant_permissions` | `lakeformation:GrantPermissions` | CRITICAL |
 
-See `trustblast patterns list` for the full catalog of all 95 patterns including remaining compute, AI/ML, and data patterns.
+See `trustblast patterns list` for the full catalog of all 101 patterns including remaining compute, AI/ML, and data patterns.
 
 ---
 
@@ -995,11 +997,41 @@ A 5-hop path of 0.95-confidence steps has path confidence 0.95. One step with an
 | `iam:PassRole` resource is a wildcard pattern (not `*`, not a specific admin ARN) | -0.1 from step confidence |
 | Cross-account AssumeRole target not analyzed | Path capped at 0.3 |
 
-### Deterministic Condition Handling
+### Condition Evaluation
 
-`iam:PassedToService` is a deterministic constraint, not a probability. If a `PassRole` statement includes `StringEquals: {iam:PassedToService: lambda.amazonaws.com}`, that statement cannot satisfy `passrole_ec2`. The pattern is **eliminated**, not downgraded.
+trustblast evaluates IAM `Condition` blocks with a **three-valued evaluator** (`TRUE` / `FALSE` / `UNKNOWN`). It never guesses: anything it cannot model is `UNKNOWN`, never `FALSE`, so an evaluator limitation cannot hide a real path.
 
-All other conditions (`aws:MultiFactorAuthPresent`, `aws:SourceIp`, `aws:RequestedRegion`, tag conditions) are surfaced in `requires_conditions` with a `CONDITION_NOT_EVALUATED` assumption record and confidence is capped at 0.5. trustblast does not evaluate MFA, IP, or region conditions at runtime.
+| Key group | Examples | Treatment |
+|---|---|---|
+| **Identity** (derived from the analysed principal) | `aws:PrincipalArn`, `aws:PrincipalAccount`, `aws:PrincipalType`, `aws:username` | Decided exactly |
+| **Attacker-chosen** | `aws:RequestedRegion`, `aws:SecureTransport`, `aws:RequestTag/*`, `aws:TagKeys`, `iam:PassedToService` | The attacker picks the best value: an Allow is satisfiable, a Deny is avoidable |
+| **User-supplied** | anything passed with `--context KEY=VALUE` | Decided exactly against your assumption |
+| **Undecidable** | `aws:SourceIp`, `aws:MultiFactorAuthPresent`, `aws:CurrentTime`, `aws:PrincipalTag/*`, `aws:PrincipalOrgID`, `sts:ExternalId` | `UNKNOWN`: finding kept, confidence capped at 0.5, key listed |
+
+Where it is applied:
+
+- **Allow statements:** provably unsatisfiable condition → the permission grants nothing (path removed). Undecidable → kept, only the *undecided* keys are listed.
+- **Conditional Deny statements:** definitely applies → permission removed; avoidable (e.g. a region lock, a corporate-IP allow-list you are inside) → ignored; undecidable → `deny_if:<key>` and confidence capped.
+- **Trust policies:** statement conditions are evaluated per statement (e.g. `aws:PrincipalAccount` mismatch removes the edge; `sts:ExternalId` is reported as `trust:sts:ExternalId`).
+- **SCPs:** Deny conditions are evaluated for the analysed principal, so the common "deny unless the caller is the OrgAdmin role" pattern is decided instead of being treated as unknown.
+
+Supported: `String*`, `Arn*`, `Numeric*`, `Date*`, `Bool`, `IpAddress`/`NotIpAddress` (IPv4 + IPv6), `Null`, the `IfExists` suffix, `ForAnyValue:` / `ForAllValues:`, and `${policy-variables}`. `BinaryEquals` and unparseable values are `UNKNOWN`.
+
+Ask "what if" questions by assuming an attacker context:
+
+```bash
+# Attacker holds a long-term access key (no MFA), outside the corporate network:
+trustblast analyze arn:aws:iam::123456789012:role/deploy-role \
+  --context aws:MultiFactorAuthPresent=false \
+  --context aws:SourceIp=198.51.100.7
+
+# Attacker inside the corporate range, with MFA:
+trustblast analyze arn:aws:iam::123456789012:role/deploy-role \
+  --context aws:MultiFactorAuthPresent=true \
+  --context aws:SourceIp=203.0.113.5
+```
+
+Use `KEY=<absent>` for a key that is not present in the request (long-term access keys carry no `aws:MultiFactorAuthPresent`). The assumed context is printed at the start of the run; record it alongside any output you share.
 
 ---
 
@@ -1147,7 +1179,7 @@ If any permissions are denied, the affected calls are tracked in `FindingSet.inc
 trustblast/
 ├── pyproject.toml
 ├── patterns/
-│   └── builtin.yaml            # 95 escalation patterns — YAML data, not code
+│   └── builtin.yaml            # 101 escalation patterns — YAML data, not code
 ├── docs/
 │   └── confidence_calibration.md
 ├── scripts/
@@ -1291,7 +1323,7 @@ print('PASS: No high-confidence escalation paths found')
 
 ## Adding Custom Patterns
 
-All 95 patterns live in `patterns/builtin.yaml`. Add an entry — no code required.
+All 101 patterns live in `src/trustblast/data/builtin.yaml`. Add an entry — no code required.
 
 ### Full Pattern Schema
 
@@ -1471,12 +1503,15 @@ Validated against canonical privilege escalation scenarios derived from the [IAM
 | Explicit Deny overrides Allow: iam:AttachRolePolicy | `attach_policy` not generated | Yes |
 | Explicit Deny via wildcard: Deny iam:* | no IAM patterns generated | Yes |
 
-**Detection rate: 11/11 (100%) on documented scenarios.**
+**11/11 documented scenarios pass in the test suite** (synthetic fixtures modelled on IAM-Vulnerable).
 
-To validate against a live IAM-Vulnerable deployment:
+**Benchmark against IAM-Vulnerable** (moto-based, self-labelled, pinned commit): recall rose from 71.2% to 100% of
+72 vulnerable identities, with 0 false positives on 11 safe ones, after fixes made on the same data. This is a
+development-set result, not a real-world detection rate. Method, labels and caveats:
+[docs/benchmarks/iam-vulnerable.md](docs/benchmarks/iam-vulnerable.md).
 
 ```bash
-python scripts/validate_iam_vulnerable.py --account ACCOUNT_ID --profile readonly
+python -m benchmarks.iam_vulnerable.run --repo /path/to/iam-vulnerable
 ```
 
 ### False Positive Controls
@@ -1495,12 +1530,13 @@ python scripts/validate_iam_vulnerable.py --account ACCOUNT_ID --profile readonl
 |---|---|---|
 | SCP auto-collection requires org permissions | Without org permissions, findings capped at MEDIUM (0.7) | Use `--scp-file` with manually exported SCPs; use `--no-auto-scp` to suppress the auto-collection attempt |
 | Cross-account analysis | Cross-account `sts:AssumeRole` targets detected but not analyzed; confidence capped at 0.3 | Run trustblast separately in each account; multi-account org-wide support planned |
+| Conditional `Deny` (MFA, source IP, region lock) | Condition not evaluated; the permission is kept, the finding shows `deny_if:<key>` and confidence is capped at 0.5 | Review the listed condition keys; the path may be blocked at runtime |
 | Session policies | Not evaluated | Flagged as `CONDITION_NOT_EVALUATED` assumption on affected findings |
-| Condition evaluation | Only `iam:PassedToService` handled deterministically; all other conditions listed but not evaluated | Review `requires_conditions` field in findings manually; confidence capped at 0.5 for conditioned steps |
+| Condition evaluation | Identity, attacker-chosen and `--context` keys are decided; runtime keys (`aws:SourceIp`, MFA, time, `PrincipalTag`, `PrincipalOrgID`, `sts:ExternalId`) stay `UNKNOWN` unless supplied. IAM principal tags are not collected yet. | Supply `--context`; review the listed condition keys on each finding |
 | Single account per run | No org-wide sweep in one command | Run per account via a wrapper script or CI matrix job |
 | Confidence not empirically calibrated | Base confidence values set from threat-model reasoning, not controlled experiments | See `docs/confidence_calibration.md`; treat LOW/THEORETICAL as investigation leads |
 | No CloudTrail integration | Does not show what an identity has done historically | Use CloudTrail Insights or Athena queries for historical analysis; trustblast covers what is possible, not what occurred |
-| Service coverage not exhaustive | Novel techniques for newer AWS services not yet modeled | Use `--patterns list` to see current coverage; add custom patterns via `patterns/builtin.yaml` |
+| Service coverage not exhaustive | Novel techniques for newer AWS services not yet modeled | Use `--patterns list` to see current coverage; add custom patterns via `src/trustblast/data/builtin.yaml` |
 
 ---
 
@@ -1586,7 +1622,7 @@ mypy src/
 python scripts/benchmark_enterprise.py --fixtures
 
 # Validate against live IAM-Vulnerable deployment
-python scripts/validate_iam_vulnerable.py --account 123456789012 --profile readonly
+python -m benchmarks.iam_vulnerable.run --repo /path/to/iam-vulnerable --live-profile readonly
 ```
 
 ### Test Coverage

@@ -67,6 +67,36 @@ def _normalize_arn(arn: str) -> str:
     return arn
 
 
+def _context_option(f):  # type: ignore[no-untyped-def]
+    return click.option(
+        "--context", "context_items", multiple=True, metavar="KEY=VALUE",
+        help="Assume an attacker/request context for IAM condition evaluation, e.g. "
+             "--context aws:SourceIp=203.0.113.5 --context aws:MultiFactorAuthPresent=true. "
+             "Repeat for multiple keys (or repeat a key for multi-valued keys); use "
+             "KEY=<absent> for a key that is not present. Undecidable conditions otherwise "
+             "lower finding confidence.",
+    )(f)
+
+
+def _apply_context(context_items: tuple[str, ...], replay: bool = False) -> None:
+    """Parse --context into the process-wide default evaluation context."""
+    from .conditions import parse_context_args, set_default_context
+
+    try:
+        ctx = parse_context_args(context_items)
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    set_default_context(ctx)
+    if context_items:
+        console.print(f"[dim]Assumed context: {ctx.describe()}[/dim]")
+        if replay:
+            console.print(
+                "[yellow]Note:[/] --from-snapshot replays stored edges; --context only affects "
+                "SCP evaluation on replay. Re-collect to re-evaluate IAM conditions."
+            )
+
+
 @main.command("analyze")
 @click.argument("arn", required=False, default=None)
 @click.option(
@@ -144,6 +174,7 @@ def _normalize_arn(arn: str) -> str:
     default=False,
     help="Include suppressed findings in output.",
 )
+@_context_option
 def analyze_cmd(
     arn: str | None,
     region: str,
@@ -160,8 +191,10 @@ def analyze_cmd(
     resource_policies: bool,
     no_auto_scp: bool,
     show_suppressed: bool,
+    context_items: tuple[str, ...],
 ) -> None:
     """Analyze an IAM role or user ARN for privilege escalation paths."""
+    _apply_context(context_items, replay=bool(from_snapshot))
     # Parse regions
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
 
@@ -590,6 +623,7 @@ def patterns_list() -> None:
     default=False,
     help="Include suppressed findings in output.",
 )
+@_context_option
 def scan_account_cmd(
     region: str,
     profile: str | None,
@@ -605,8 +639,10 @@ def scan_account_cmd(
     resource_policies: bool,
     no_auto_scp: bool,
     show_suppressed: bool,
+    context_items: tuple[str, ...],
 ) -> None:
     """Analyze ALL IAM identities in the account. Builds full permission graph."""
+    _apply_context(context_items)
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
     try:
         result = scan_account(

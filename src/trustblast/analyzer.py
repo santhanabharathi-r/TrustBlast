@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 from .audit import AuditTrail
 from .collector import EDGE_TYPE_TO_PATTERN, collect
+from .conditions import EvalContext, context_for_identity, get_default_context
 from .domain import AssumptionCategory, ConfidenceLevelEnum, FindingType, NodeType, PolicyType
 from .findings import (
     AssumptionRecord,
@@ -306,6 +307,16 @@ def _derive_pattern_id(path: "AttackPath") -> str:
         if pid:
             return pid
     return "unknown_escalation"
+
+
+def _scp_context(node: Optional["IdentityNode"], arn: str) -> EvalContext:
+    """Principal context (plus any user-supplied --context) for SCP condition evaluation."""
+    return context_for_identity(
+        arn,
+        node.node_type.value if node is not None else "",
+        node.account_id if node is not None else "",
+        extra=get_default_context(),
+    )
 
 
 def _path_to_finding(
@@ -718,7 +729,9 @@ def analyze(
         )
         if finding is not None:
             if scp_evaluator is not None:
-                finding = scp_evaluator.annotate_finding(finding)
+                finding = scp_evaluator.annotate_finding(
+                    finding, ctx=_scp_context(source_node, arn)
+                )
             if finding is not None:
                 findings.append(finding)
 
@@ -1247,7 +1260,9 @@ def scan_account(
                 continue
             # Apply SCP filtering if evaluator available
             if scp_evaluator is not None:
-                finding = scp_evaluator.annotate_finding(finding)
+                finding = scp_evaluator.annotate_finding(
+                    finding, ctx=_scp_context(node, node_id)
+                )
             if finding is not None:
                 findings.append(finding)
 

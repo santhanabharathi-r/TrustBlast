@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -14,7 +15,14 @@ import boto3
 from botocore.exceptions import ClientError
 
 from .audit import AuditTrail
-from .domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission
+from .conditions import (
+    EvalContext,
+    Tri,
+    context_for_identity,
+    evaluate,
+    get_default_context,
+)
+from .domain import ConfidenceLevelEnum, EdgeType, NodeType, Permission, action_excluded_by
 from .graph import IdentityGraph, IdentityNode, PermissionEdge
 from .pathfinder import AdminAccessChecker
 from .patterns import EscalationPattern
@@ -124,12 +132,32 @@ def _extract_permissions_from_policy_doc(
         if isinstance(resources, str):
             resources = [resources]
         conditions = stmt.get("Condition", {})
+
+        # NotAction / NotResource: "everything except". Represented as a wildcard with
+        # exclusions so downstream matching stays exact instead of enumerating AWS actions.
+        not_actions = stmt.get("NotAction")
+        if isinstance(not_actions, str):
+            not_actions = [not_actions]
+        not_resources = stmt.get("NotResource")
+        if isinstance(not_resources, str):
+            not_resources = [not_resources]
+        if not_actions and not actions:
+            actions = ["*"]
+        else:
+            not_actions = None
+        if not_resources and "Resource" not in stmt:
+            resources = ["*"]
+        else:
+            not_resources = None
+
         target_list = allows if effect == "Allow" else denies
         for action in actions:
             for resource in resources:
                 target_list.append(Permission(
                     action=action,
                     resource=resource,
+                    not_actions=list(not_actions or []),
+                    not_resources=list(not_resources or []),
                     conditions=conditions,
                     source=source,
                     statement_index=stmt_index,
@@ -140,6 +168,17 @@ def _extract_permissions_from_policy_doc(
                     retrieved_at=retrieved_at,
                 ))
     return allows, denies
+
+
+def _condition_keys(conditions: dict[str, Any]) -> list[str]:
+    """Flatten a policy Condition block to its condition keys (operators dropped)."""
+    keys: list[str] = []
+    for op_map in (conditions or {}).values():
+        if isinstance(op_map, dict):
+            for k in op_map:
+                if k not in keys:
+                    keys.append(k)
+    return keys
 
 
 def _apply_deny_filter(
@@ -160,9 +199,35 @@ def _apply_deny_filter(
         is_denied = False
         for dp in deny_perms:
             # Deny covers this Allow if: action matches AND resource matches
-            action_denied = _action_matches(ap.action, dp.action) or _action_matches(dp.action, ap.action)
+            if dp.not_actions:
+                # Deny NotAction [X]: denies every action except X.
+                action_denied = not any(action_excluded_by(na, ap.action) for na in dp.not_actions)
+                if ap.action == "*" and ap.not_actions:
+                    action_denied = False  # cannot subtract wildcard sets; keep (conservative)
+            else:
+                action_denied = (
+                    _action_matches(ap.action, dp.action) or _action_matches(dp.action, ap.action)
+                )
             resource_denied = dp.resource == "*" or dp.resource == ap.resource
+            if dp.not_resources and dp.resource == "*":
+                resource_denied = not dp.resource_excluded(ap.resource)
+            if action_denied and resource_denied and dp.conditions:
+                # Conditional Deny (MFA required, IP allow-list, region lock, ...). It only
+                # applies when the condition holds, which we cannot know. Deleting the
+                # permission would hide real paths, so keep it and record the deny so the
+                # edge builder lowers confidence and surfaces the condition keys.
+                ap = replace(ap, conditional_denies=[*ap.conditional_denies, {
+                    "source":          dp.source,
+                    "statement_index": dp.statement_index,
+                    "condition_keys":  _condition_keys(dp.conditions),
+                    "conditions":      dp.conditions,   # kept so edge-build can evaluate it
+                }])
+                continue
             if action_denied and resource_denied:
+                if ap.not_actions and not dp.not_actions:
+                    # Allow NotAction[A] minus Deny D == Allow NotAction[A, D]: narrow, don't drop.
+                    ap = replace(ap, not_actions=[*ap.not_actions, dp.action])
+                    continue
                 is_denied = True
                 break
         if not is_denied:
@@ -214,6 +279,7 @@ def collect(
     from .patterns import load_builtin_patterns
     patterns = load_builtin_patterns()
     _collect_assume_role_targets(iam, graph, account_id, collected_arns, patterns)
+    _add_trust_only_assume_edges(iam, graph, account_id, collected_arns)
 
     # Optionally collect resource-based policy grants
     if resource_policies:
@@ -250,6 +316,9 @@ PASSROLE_SERVICE_MAP: dict[str, str] = {
     "passrole_codebuild":         "codebuild.amazonaws.com",
     "passrole_glue":              "glue.amazonaws.com",
     "passrole_sagemaker":         "sagemaker.amazonaws.com",
+    "passrole_sagemaker_notebook":   "sagemaker.amazonaws.com",
+    "passrole_sagemaker_processing": "sagemaker.amazonaws.com",
+    "passrole_lambda_event_source":  "lambda.amazonaws.com",
     "passrole_sfn":               "states.amazonaws.com",
     "passrole_eventbridge":       "events.amazonaws.com",
     "passrole_stepfunctions":     "states.amazonaws.com",
@@ -435,6 +504,7 @@ def _passrole_service_matches_pattern(
 def _passrole_has_admin_scope(
     node: IdentityNode,
     graph: IdentityGraph,
+    perms: Optional[list[Permission]] = None,
 ) -> tuple[bool, list[Permission]]:
     """
     Return (True, matching_perms) if at least one iam:PassRole permission
@@ -448,8 +518,8 @@ def _passrole_has_admin_scope(
     from .patterns import _action_matches
     matching: list[Permission] = []
 
-    for p in node.effective_permissions:
-        if not _action_matches(p.action, "iam:PassRole"):
+    for p in (node.effective_permissions if perms is None else perms):
+        if not p.covers_action("iam:PassRole"):
             continue
         r = p.resource
         if r == "*":
@@ -467,9 +537,107 @@ def _passrole_has_admin_scope(
     return bool(matching), matching
 
 
+# IAM write actions whose Resource must be an ARN of a specific IAM entity type.
+_IAM_ACTION_TARGET_TYPE: dict[str, str] = {
+    "iam:createpolicyversion": "policy", "iam:setdefaultpolicyversion": "policy",
+    "iam:deletepolicyversion": "policy",
+    "iam:attachrolepolicy": "role", "iam:putrolepolicy": "role",
+    "iam:updateassumerolepolicy": "role", "iam:detachrolepolicy": "role",
+    "iam:attachuserpolicy": "user", "iam:putuserpolicy": "user",
+    "iam:createaccesskey": "user", "iam:createloginprofile": "user",
+    "iam:updateloginprofile": "user", "iam:updateaccesskey": "user",
+    "iam:attachgrouppolicy": "group", "iam:putgrouppolicy": "group",
+}
+
+
+def _resource_scope_impossible(perm: Permission) -> bool:
+    """
+    True if a resource-scoped IAM write permission provably cannot touch any customer entity.
+
+    Deliberately conservative: only exact (non-wildcard) action names are judged, and only when
+    the ARN names a different IAM entity type, or targets the AWS-managed policy namespace
+    (arn:aws:iam::aws:policy/...), which cannot be modified. Anything else stays possible.
+    """
+    target = _IAM_ACTION_TARGET_TYPE.get(perm.action.lower())
+    res = perm.resource
+    if target is None or res == "*":
+        return False
+    parts = res.split(":", 5)
+    if len(parts) < 6 or parts[0] != "arn" or parts[2] != "iam":
+        return False
+    account, rtype = parts[4], parts[5].split("/")[0]
+    if rtype and not any(ch in rtype for ch in "*?") and rtype != target:
+        return True                       # e.g. CreatePolicyVersion scoped to a role ARN
+    if target == "policy" and account == "aws":
+        return True                       # AWS-managed policies are immutable
+    return False
+
+
+@dataclass
+class _PermView:
+    """Result of evaluating one permission's conditions for a given identity context."""
+    unknown_allow_keys: list[str]
+    unknown_deny_keys: list[str]
+
+
+def _usable_permissions(
+    node: IdentityNode,
+    eval_context: Optional[EvalContext] = None,
+) -> tuple[list[Permission], dict[int, _PermView]]:
+    """
+    Evaluate each permission's own Condition and any recorded conditional Denies.
+
+    - allow-condition provably FALSE         -> permission cannot grant anything: dropped
+    - conditional Deny provably applies      -> permission is denied: dropped
+    - conditional Deny provably avoidable    -> ignored
+    - anything undecidable                   -> kept; the unknown keys are reported
+    """
+    ctx = context_for_identity(
+        node.arn, node.node_type.value, node.account_id,
+        extra=get_default_context().merged(eval_context),
+    )
+    usable: list[Permission] = []
+    views: dict[int, _PermView] = {}
+    for p in node.effective_permissions:
+        if _resource_scope_impossible(p):
+            logger.debug("Dropping %s on %s from %s: resource scope cannot match any customer entity",
+                         p.action, p.resource, node.node_id)
+            continue
+        unknown_allow: list[str] = []
+        if p.conditions:
+            v = evaluate(p.conditions, ctx, "allow")
+            if v.tri is Tri.FALSE:
+                logger.debug("Dropping %s from %s: Allow condition cannot be satisfied",
+                             p.action, node.node_id)
+                continue
+            if v.tri is Tri.UNKNOWN:
+                unknown_allow = v.unknown_keys
+        unknown_deny: list[str] = []
+        denied = False
+        for cd in p.conditional_denies:
+            cond = cd.get("conditions")
+            if not cond:  # legacy snapshot: only keys recorded
+                unknown_deny.extend(cd.get("condition_keys", []) or ["(unspecified)"])
+                continue
+            dv = evaluate(cond, ctx, "deny")
+            if dv.tri is Tri.TRUE:
+                denied = True
+                break
+            if dv.tri is Tri.UNKNOWN:
+                unknown_deny.extend(dv.unknown_keys or cd.get("condition_keys", []))
+        if denied:
+            logger.debug("Dropping %s from %s: conditional Deny definitely applies",
+                         p.action, node.node_id)
+            continue
+        usable.append(p)
+        views[id(p)] = _PermView(unknown_allow, list(dict.fromkeys(unknown_deny)))
+    return usable, views
+
+
 def _build_escalation_edges(
     graph: IdentityGraph,
     patterns: list[EscalationPattern],
+    eval_context: Optional[EvalContext] = None,
 ) -> None:
     """
     For each non-terminal node in the graph, check all patterns.
@@ -484,6 +652,9 @@ def _build_escalation_edges(
         if node is None:
             continue
 
+        # Evaluate Allow conditions and conditional Denies once per identity.
+        usable_perms, perm_views = _usable_permissions(node, eval_context)
+
         for pattern in patterns:
             # Fix 3: For passrole_* patterns, validate resource scope before matching
             is_passrole_pattern = pattern.pattern_id.startswith("passrole_")
@@ -491,7 +662,7 @@ def _build_escalation_edges(
             primary_evidence: list[Permission] = []
 
             if is_passrole_pattern:
-                has_scope, scope_perms = _passrole_has_admin_scope(node, graph)
+                has_scope, scope_perms = _passrole_has_admin_scope(node, graph, usable_perms)
                 if not has_scope:
                     # PassRole is scoped to specific non-admin roles — skip
                     continue
@@ -509,7 +680,7 @@ def _build_escalation_edges(
                     )
                     continue
 
-            if not pattern.matches(node.effective_permissions):
+            if not pattern.matches(usable_perms):
                 continue
 
             edge_type = PATTERN_TO_EDGE_TYPE.get(pattern.pattern_id, EdgeType.ATTACH_POLICY)
@@ -523,7 +694,7 @@ def _build_escalation_edges(
             # Collect unique policy sources from matching permissions
             policy_arns: list[str] = list({
                 p.source
-                for p in node.effective_permissions
+                for p in usable_perms
                 if p.source
             })
 
@@ -535,10 +706,12 @@ def _build_escalation_edges(
 
             # Fix 1d: Find the actual permissions that satisfied the pattern requirements
             matching_perms: list[dict] = []
+            matching_objs: list[Permission] = []
             for step in pattern.steps:
                 for req in step.requirements:
-                    for p in node.effective_permissions:
+                    for p in usable_perms:
                         if req.is_satisfied_by([p]):
+                            matching_objs.append(p)
                             matching_perms.append({
                                 "action":            p.action,
                                 "resource":          p.resource,
@@ -549,6 +722,7 @@ def _build_escalation_edges(
                                 "policy_type":       p.policy_type,
                                 "policy_version_id": p.policy_version_id,
                                 "retrieved_at":      p.retrieved_at,
+                                "conditional_denies": p.conditional_denies,
                             })
                             break  # one match per requirement is enough
 
@@ -560,18 +734,23 @@ def _build_escalation_edges(
                 confidence = max(0.0, confidence - 0.1)
                 edge_conditions.append("passrole_resource_scope_unverified")
 
-            # Surface IAM condition keys from every matching permission's raw statement.
-            # Conditions may make the path non-viable (e.g. MFA required, IP restricted).
+            # Only conditions that could NOT be decided (runtime context we do not have) lower
+            # confidence. Conditions proven satisfiable add nothing; proven unsatisfiable ones
+            # already removed the permission above.
             seen_condition_keys: set[str] = set()
-            for mp in matching_perms:
-                stmt_conditions = mp.get("raw_statement", {}).get("Condition", {})
-                for condition_operator, condition_map in stmt_conditions.items():
-                    if isinstance(condition_map, dict):
-                        for ckey in condition_map:
-                            if ckey not in seen_condition_keys:
-                                seen_condition_keys.add(ckey)
-                                edge_conditions.append(ckey)
-            # Reduce confidence when conditions exist — path may not be viable as-is
+            for mp in matching_objs:
+                view = perm_views.get(id(mp))
+                if view is None:
+                    continue
+                for ckey in view.unknown_allow_keys:
+                    if ckey not in seen_condition_keys:
+                        seen_condition_keys.add(ckey)
+                        edge_conditions.append(ckey)
+                for ckey in view.unknown_deny_keys:
+                    tag = f"deny_if:{ckey}"
+                    if tag not in seen_condition_keys:
+                        seen_condition_keys.add(tag)
+                        edge_conditions.append(tag)
             if seen_condition_keys:
                 confidence = min(confidence, 0.5)
 
@@ -620,56 +799,191 @@ def _list_all_users(iam: Any) -> list[dict]:
     return results
 
 
-def _trust_policy_allows(
+def _principal_matches(stmt: dict[str, Any], source_arn: str, source_account_id: str) -> bool:
+    """True if the statement's Principal covers source_arn (conditions NOT considered)."""
+    import fnmatch as _fnmatch
+
+    principal = stmt.get("Principal", {})
+    if principal == "*":
+        return True
+    if isinstance(principal, str):
+        principal = {"AWS": principal}
+    aws_principals = principal.get("AWS", [])
+    if isinstance(aws_principals, str):
+        aws_principals = [aws_principals]
+    for p in aws_principals:
+        if p == "*":
+            return True
+        if p == source_arn:                                   # exact ARN
+            return True
+        if p == f"arn:aws:iam::{source_account_id}:root":     # account root
+            return True
+        if p == source_account_id:                            # bare account ID
+            return True
+        if ("*" in p or "?" in p) and _fnmatch.fnmatch(source_arn, p):
+            return True
+    return False
+
+
+def _trust_policy_decision(
     trust_doc: dict[str, Any],
     source_arn: str,
     source_account_id: str,
-) -> bool:
+    eval_context: Optional[EvalContext] = None,
+    source_node_type: str = "",
+) -> tuple[bool, list[str]]:
     """
-    Return True if the trust policy allows source_arn to call sts:AssumeRole.
-    Handles: exact ARN match, account root match, wildcard (*), service principals.
-    Does NOT evaluate conditions (caller's responsibility to flag as assumption).
-    """
-    import fnmatch as _fnmatch
+    Decide whether the trust policy lets source_arn call sts:AssumeRole.
+    Returns (allowed, unknown_condition_keys).
 
+    Statement conditions are evaluated against the source principal's context:
+      FALSE   -> that statement cannot grant access (e.g. aws:PrincipalArn / PrincipalAccount
+                 mismatch) and is skipped
+      TRUE    -> access granted with no caveat
+      UNKNOWN -> access granted, but the undecidable keys (sts:ExternalId, MFA, source IP...)
+                 are returned so the caller can lower confidence
+    A statement with no unknown keys is preferred over one with caveats.
+    """
+    ctx = context_for_identity(
+        source_arn, source_node_type, source_account_id,
+        extra=get_default_context().merged(eval_context),
+    )
+    best: Optional[list[str]] = None
     for stmt in trust_doc.get("Statement", []):
         if stmt.get("Effect") != "Allow":
             continue
         actions = stmt.get("Action", [])
         if isinstance(actions, str):
             actions = [actions]
-        actions_lower = [a.lower() for a in actions]
-        if not any(a in ("sts:assumerole", "sts:*", "*") for a in actions_lower):
+        if not any(a.lower() in ("sts:assumerole", "sts:*", "*") for a in actions):
             continue
+        if not _principal_matches(stmt, source_arn, source_account_id):
+            continue
+        cond = stmt.get("Condition")
+        if not cond:
+            return True, []
+        v = evaluate(cond, ctx, "allow")
+        if v.tri is Tri.FALSE:
+            continue
+        if v.tri is Tri.TRUE:
+            return True, []
+        if best is None or len(v.unknown_keys) < len(best):
+            best = v.unknown_keys or ["(unspecified)"]
+    if best is not None:
+        return True, best
+    return False, []
 
+
+def _trust_policy_allows(
+    trust_doc: dict[str, Any],
+    source_arn: str,
+    source_account_id: str,
+) -> bool:
+    """
+    True if the trust policy allows source_arn to call sts:AssumeRole.
+    Conditions are evaluated (see _trust_policy_decision); undecidable ones count as allowed.
+    """
+    return _trust_policy_decision(trust_doc, source_arn, source_account_id)[0]
+
+
+def _parse_trust_doc(raw: Any) -> dict[str, Any]:
+    """AssumeRolePolicyDocument may arrive as a dict or a URL-encoded JSON string."""
+    if isinstance(raw, str):
+        import urllib.parse
+        try:
+            return json.loads(urllib.parse.unquote(raw))  # type: ignore[no-any-return]
+        except Exception:  # noqa: BLE001
+            return {}
+    return raw or {}
+
+
+def _explicit_trusted_principals(trust_doc: dict[str, Any]) -> list[str]:
+    """
+    Same-account-capable principals a trust policy names by EXPLICIT ARN
+    (role/user ARNs; not account roots, bare account IDs, wildcards or service principals).
+    """
+    out: list[str] = []
+    for stmt in trust_doc.get("Statement", []):
+        if stmt.get("Effect") != "Allow":
+            continue
+        actions = stmt.get("Action", [])
+        actions = [actions] if isinstance(actions, str) else actions
+        if not any(a.lower() in ("sts:assumerole", "sts:*", "*") for a in actions):
+            continue
         principal = stmt.get("Principal", {})
-        if principal == "*":
-            return True
-        if isinstance(principal, str):
-            principal = {"AWS": principal}
+        if not isinstance(principal, dict):
+            continue
+        aws = principal.get("AWS", [])
+        for p in ([aws] if isinstance(aws, str) else aws):
+            if p.startswith("arn:") and "*" not in p and "?" not in p and not p.endswith(":root"):
+                out.append(p)
+    return out
 
-        aws_principals = principal.get("AWS", [])
-        if isinstance(aws_principals, str):
-            aws_principals = [aws_principals]
 
-        for p in aws_principals:
-            if p == "*":
-                return True
-            # Exact ARN match
-            if p == source_arn:
-                return True
-            # Account root — any identity in this account
-            if p == f"arn:aws:iam::{source_account_id}:root":
-                return True
-            # Account ID only
-            if p == source_account_id:
-                return True
-            # Wildcard pattern match (e.g. arn:aws:iam::123:role/*)
-            if "*" in p or "?" in p:
-                if _fnmatch.fnmatch(source_arn, p):
-                    return True
+def _add_trust_only_assume_edges(
+    iam: Any,
+    graph: IdentityGraph,
+    account_id: str,
+    collected_arns: set[str],
+    roles: Optional[list[dict]] = None,
+    max_rounds: int = 10,
+) -> None:
+    """
+    Add ASSUME_ROLE edges that exist purely because a role's trust policy names a principal
+    by explicit ARN.
 
-    return False
+    Within one account, a resource-based policy that names the principal directly grants access
+    without any matching identity-based policy (AWS policy evaluation logic, same-account case).
+    So `sts:AssumeRole` need not appear in the source's own permissions. Edges created from
+    identity permissions alone miss these chains (IAM-Vulnerable "privesc-AssumeRole").
+
+    Trust-policy conditions are evaluated; an unsatisfiable one blocks the edge and undecidable
+    keys are reported. Cross-account principals are excluded: those need both sides to allow.
+    """
+    if not account_id:
+        return
+    all_roles = roles if roles is not None else _list_all_roles(iam)
+    trust_by_role = {
+        r["Arn"]: (r, _parse_trust_doc(r.get("AssumeRolePolicyDocument")))
+        for r in all_roles
+    }
+    for _ in range(max_rounds):
+        added = False
+        for target_arn, (role_data, trust_doc) in trust_by_role.items():
+            if _parse_arn(target_arn).get("account", "") != account_id:
+                continue
+            for principal in _explicit_trusted_principals(trust_doc):
+                if principal == target_arn or principal not in graph.node_ids():
+                    continue
+                if _parse_arn(principal).get("account", "") != account_id:
+                    continue
+                src = graph.get_node(principal)
+                allowed, unknown = _trust_policy_decision(
+                    trust_doc, principal, account_id,
+                    source_node_type=src.node_type.value if src else "",
+                )
+                if not allowed:
+                    continue
+                if graph.get_node(target_arn) is None:
+                    _collect_role(
+                        iam, target_arn, role_data.get("RoleName", target_arn.split("/")[-1]),
+                        account_id, graph, collected_arns,
+                    )
+                    if graph.get_node(target_arn) is None:
+                        continue
+                edge_id = f"{principal}->{target_arn}:assume_role"
+                if any(e.edge_id == edge_id for e in graph.get_edges_from(principal)):
+                    continue
+                if unknown:
+                    _add_assume_role_edge(
+                        graph, principal, target_arn, confidence=0.5,
+                        conditions=["trust_policy_has_conditions", *[f"trust:{k}" for k in unknown]],
+                    )
+                else:
+                    _add_assume_role_edge(graph, principal, target_arn)
+                added = True
+        if not added:
+            break
 
 
 def _collect_assume_role_targets(
@@ -702,13 +1016,7 @@ def _collect_assume_role_targets(
             continue
 
         for perm in node.effective_permissions:
-            action = perm.action.lower()
-            is_sts_assume = (
-                action == "sts:assumerole"
-                or action == "sts:*"
-                or action == "*"
-            )
-            if not is_sts_assume:
+            if not perm.covers_action("sts:AssumeRole"):
                 continue
 
             resource = perm.resource
@@ -733,14 +1041,25 @@ def _collect_assume_role_targets(
                         except Exception:
                             trust_doc = {}
                     # Only add edge if trust policy actually allows this source
-                    if _trust_policy_allows(trust_doc, node_id, source_account):
+                    allowed, trust_unknown = _trust_policy_decision(
+                        trust_doc, node_id, source_account,
+                        source_node_type=node.node_type.value,
+                    )
+                    if allowed:
                         target_name = role_data.get("RoleName", target_arn.split("/")[-1])
                         target_account = target_arn.split(":")[4] if ":" in target_arn else ""
                         if target_account != account_id:
                             _add_cross_account_assume_role_edge(graph, node_id, target_arn, target_account)
                         else:
                             _collect_role(iam, target_arn, target_name, account_id, graph, collected_arns)
-                            _add_assume_role_edge(graph, node_id, target_arn)
+                            if trust_unknown:
+                                _add_assume_role_edge(
+                                    graph, node_id, target_arn, confidence=0.5,
+                                    conditions=["trust_policy_has_conditions",
+                                                *[f"trust:{k}" for k in trust_unknown]],
+                                )
+                            else:
+                                _add_assume_role_edge(graph, node_id, target_arn)
                 continue  # skip the old specific-ARN handling below
 
             # resource is a specific role ARN
@@ -875,8 +1194,12 @@ def _add_assume_role_edge_with_trust_check(
         )
         return
 
-    # Check if trust policy allows source
-    allowed = _trust_policy_allows(trust_doc, source_id, source_account_id)
+    # Check if trust policy allows source (statement conditions are evaluated)
+    source_node = graph.get_node(source_id)
+    allowed, unknown_keys = _trust_policy_decision(
+        trust_doc, source_id, source_account_id,
+        source_node_type=source_node.node_type.value if source_node else "",
+    )
     if not allowed:
         logger.debug(
             "Trust policy of %s does not allow %s to assume it — skipping edge",
@@ -884,18 +1207,11 @@ def _add_assume_role_edge_with_trust_check(
         )
         return
 
-    # Check if trust policy has conditions (reduce confidence)
-    has_conditions = False
-    for stmt in trust_doc.get("Statement", []):
-        if stmt.get("Effect") == "Allow" and stmt.get("Condition"):
-            has_conditions = True
-            break
-
-    if has_conditions:
+    if unknown_keys:
         _add_assume_role_edge(
             graph, source_id, target_id,
             confidence=0.5,
-            conditions=["trust_policy_has_conditions"],
+            conditions=["trust_policy_has_conditions", *[f"trust:{k}" for k in unknown_keys]],
         )
     else:
         _add_assume_role_edge(graph, source_id, target_id)
@@ -927,6 +1243,9 @@ def _apply_permission_boundary(
         from .patterns import _action_matches
         action_ok = _action_matches(boundary_perm.action, identity_perm.action)
         if not action_ok:
+            return False
+        # Boundary written with NotAction: it allows everything except the listed actions.
+        if any(action_excluded_by(na, identity_perm.action) for na in boundary_perm.not_actions):
             return False
         # Resource matching: boundary resource "*" allows any, or fnmatch
         if boundary_perm.resource == "*":
@@ -1467,6 +1786,7 @@ def collect_account(
     from .patterns import load_builtin_patterns
     patterns = load_builtin_patterns()
     _collect_assume_role_targets(iam, graph, account_id, collected_arns, patterns)
+    _add_trust_only_assume_edges(iam, graph, account_id, collected_arns, roles=all_roles)
 
     # Optionally collect resource-based policy grants
     if resource_policies:

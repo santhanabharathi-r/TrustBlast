@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from .conditions import EvalContext, Tri, context_for_identity, evaluate, get_default_context
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,6 +36,8 @@ class SCPDenyRule:
     resources:  list[str]      # resource patterns
     conditions: dict[str, Any]  # conditions — empty = unconditional deny
     policy_name: str = ""
+    not_actions:   list[str] = field(default_factory=list)  # Deny NotAction: all EXCEPT these
+    not_resources: list[str] = field(default_factory=list)  # Deny NotResource: all EXCEPT these
 
 
 class SCPEvaluator:
@@ -76,24 +80,41 @@ class SCPEvaluator:
             for stmt in doc.get("Statement", []):
                 if stmt.get("Effect") != "Deny":
                     continue
-                actions = stmt.get("Action", stmt.get("NotAction", []))
+                actions = stmt.get("Action", [])
                 if isinstance(actions, str):
                     actions = [actions]
+                not_actions = stmt.get("NotAction", [])
+                if isinstance(not_actions, str):
+                    not_actions = [not_actions]
                 resources = stmt.get("Resource", ["*"])
                 if isinstance(resources, str):
                     resources = [resources]
+                not_resources = stmt.get("NotResource", [])
+                if isinstance(not_resources, str):
+                    not_resources = [not_resources]
+                if not_actions and not actions:
+                    actions = ["*"]  # Deny NotAction[X] == deny everything except X
+                if not_resources and "Resource" not in stmt:
+                    resources = ["*"]
                 conditions = stmt.get("Condition", {})
                 rules.append(SCPDenyRule(
                     actions=[a.lower() for a in actions],
                     resources=resources,
                     conditions=conditions,
                     policy_name=policy_name,
+                    not_actions=[a.lower() for a in not_actions],
+                    not_resources=list(not_resources),
                 ))
 
         logger.info("SCPEvaluator loaded %d deny rules from %d documents", len(rules), len(docs))
         return cls(rules)
 
-    def is_blocked(self, action: str, resource: str = "*") -> tuple[bool, bool, list[str]]:
+    def is_blocked(
+        self,
+        action: str,
+        resource: str = "*",
+        ctx: Optional[EvalContext] = None,
+    ) -> tuple[bool, bool, list[str]]:
         """
         Returns (is_unconditionally_blocked, is_conditionally_blocked, condition_keys).
         - is_unconditionally_blocked: safe to eliminate the finding
@@ -112,6 +133,8 @@ class SCPEvaluator:
             )
             if not action_matches:
                 continue
+            if any(fnmatch.fnmatch(action_lower, na) for na in rule.not_actions):
+                continue  # explicitly excluded from this Deny (NotAction)
 
             # Check resource match (basic)
             resource_matches = any(
@@ -120,18 +143,33 @@ class SCPEvaluator:
             )
             if not resource_matches:
                 continue
+            if rule.not_resources and (
+                resource == "*"  # unknown target: it might be the excluded one, so don't eliminate
+                or any(nr == "*" or fnmatch.fnmatch(resource, nr) for nr in rule.not_resources)
+            ):
+                continue  # resource excluded from this Deny (NotResource)
 
             if not rule.conditions:
                 unconditional = True
-            else:
+            elif ctx is None:
                 conditional = True
                 for op_map in rule.conditions.values():
                     if isinstance(op_map, dict):
                         condition_keys.extend(op_map.keys())
+            else:
+                # Evaluate the Deny's condition for this principal. SCPs commonly exempt
+                # specific roles (StringNotLike aws:PrincipalArn ...), which is decidable.
+                v = evaluate(rule.conditions, ctx, "deny")
+                if v.tri is Tri.TRUE:
+                    unconditional = True      # the Deny definitely applies
+                elif v.tri is Tri.UNKNOWN:
+                    conditional = True
+                    condition_keys.extend(v.unknown_keys)
+                # FALSE: principal is exempt / deny avoidable -> rule does not block
 
         return unconditional, conditional, condition_keys
 
-    def annotate_finding(self, finding: Any) -> Any:
+    def annotate_finding(self, finding: Any, ctx: Optional[EvalContext] = None) -> Any:
         """
         Annotate a Finding based on SCP evaluation.
         Returns a new Finding with updated confidence if any step is SCP-blocked.
@@ -145,7 +183,7 @@ class SCPEvaluator:
         any_blocked = False
 
         for step in finding.attack_path:
-            unconditional, conditional, ckeys = self.is_blocked(step.action)
+            unconditional, conditional, ckeys = self.is_blocked(step.action, ctx=ctx)
             if unconditional:
                 blocked_steps.append(step.action)
                 any_blocked = True

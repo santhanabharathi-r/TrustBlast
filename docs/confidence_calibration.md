@@ -21,7 +21,7 @@ the current values were chosen — and how to improve them with empirical data.
 
 ## Base Confidence Values Per Pattern
 
-These values are set in `patterns/builtin.yaml` under `confidence_base`.
+These values are set in `src/trustblast/data/builtin.yaml` under `confidence_base`.
 They reflect the author's threat-model reasoning, not empirical measurement.
 
 | Pattern ID               | Base Confidence | Rationale |
@@ -51,11 +51,11 @@ The following factors reduce final edge confidence from the base value:
 - **Effect**: All escalation edges are created with `scp_unresolved=True`, which caps confidence at 0.7 in `PermissionEdge.__post_init__`.
 - **Rationale**: An SCP could deny the required actions account-wide, making any path impossible. Without SCP data, we cannot confirm viability.
 
-### 2. IAM Conditions Present (cap to 0.5)
-- **Trigger**: The matching policy statement contains a `Condition` block.
-- **Effect**: Edge confidence is capped at 0.5.
-- **Rationale**: Conditions like MFA required, IP allowlist, `iam:PassedToService`, or time-of-day restrictions may make the path non-viable without satisfying them. Since conditions are not evaluated in v1, we reduce confidence to reflect the uncertainty.
-- **Exception**: `iam:PassedToService` IS now evaluated (see GAP 2) — if it excludes the required service, the path is skipped entirely rather than just downgraded.
+### 2. Undecidable IAM Conditions (cap to 0.5)
+- **Trigger**: A matching Allow statement, a covering conditional Deny, or a trust-policy statement has a `Condition` that the evaluator (`trustblast/conditions.py`) cannot decide: it depends on runtime context such as `aws:SourceIp`, `aws:MultiFactorAuthPresent`, time, tags or `sts:ExternalId`.
+- **Effect**: Edge confidence is capped at 0.5 and only the *undecided* keys are listed (`deny_if:<key>` for Denies, `trust:<key>` for trust policies).
+- **Not capped**: conditions that evaluate TRUE (identity keys, attacker-chosen keys such as the requested region or `iam:PassedToService`, or values supplied with `--context`). Conditions that evaluate FALSE remove the permission, trust statement or path entirely.
+- **Rationale**: an undecidable condition may make the path non-viable; a decidable one should not be penalised as if it were unknown. See the README section "Condition Evaluation".
 
 ### 3. PassRole Wildcard Resource (subtract 0.1)
 - **Trigger**: `iam:PassRole` is granted on a wildcard ARN pattern (e.g., `arn:aws:iam::123:role/admin-*`) rather than literal `*` or a specific admin role ARN.
@@ -90,7 +90,7 @@ For multi-hop paths, the overall path confidence is `min(edge.confidence)` acros
 The intended future calibration method:
 
 1. **Deploy IAM-Vulnerable** (https://github.com/BishopFox/iam-vulnerable) in a test account.
-2. Run `scripts/validate_iam_vulnerable.py` to measure detection rate against known-vulnerable roles.
+2. Run `python -m benchmarks.iam_vulnerable.run` (see `docs/benchmarks/iam-vulnerable.md`; an offline moto run exists, a `--live-profile` mode covers a deployed account). Detection was measured; `confidence_base` values have **not** yet been calibrated against it.
 3. For each pattern, track:
    - True positive rate (detected / total vulnerable roles with that pattern)
    - False positive rate (detected / total non-vulnerable roles with similar permissions)

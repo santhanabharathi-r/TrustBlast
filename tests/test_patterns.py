@@ -14,7 +14,7 @@ from trustblast.patterns import (
     load_builtin_patterns,
 )
 
-BUILTIN_YAML = Path(__file__).parent.parent / "patterns" / "builtin.yaml"
+BUILTIN_YAML = Path(__file__).parent.parent / "src" / "trustblast" / "data" / "builtin.yaml"
 
 
 def make_perm(action: str, resource: str = "*", source: str = "test") -> Permission:
@@ -70,8 +70,8 @@ def test_builtin_yaml_loads_without_error():
 
 def test_builtin_pattern_count():
     patterns = EscalationPattern.load_yaml(BUILTIN_YAML)
-    assert len(patterns) == 95, (
-        f"Expected 95 built-in patterns, got {len(patterns)}: "
+    assert len(patterns) == 101, (
+        f"Expected 101 built-in patterns, got {len(patterns)}: "
         f"{[p.pattern_id for p in patterns]}"
     )
 
@@ -169,11 +169,47 @@ def test_pattern_create_policy_version_matches():
     assert p.matches(perms) is True
 
 
-def test_pattern_create_policy_version_missing_set_default():
+def test_pattern_create_policy_version_needs_no_set_default():
+    """iam:CreatePolicyVersion alone suffices: the API has a SetAsDefault parameter.
+    (Found by the IAM-Vulnerable benchmark: privesc1 was missed when this was required.)"""
     patterns = {p.pattern_id: p for p in load_builtin_patterns()}
     p = patterns["create_policy_version"]
-    perms = [make_perm("iam:CreatePolicyVersion")]
-    assert p.matches(perms) is False
+    assert p.matches([make_perm("iam:CreatePolicyVersion")]) is True
+    assert p.matches([make_perm("iam:SetDefaultPolicyVersion")]) is False
+
+
+def test_pattern_set_default_policy_version_standalone():
+    patterns = {p.pattern_id: p for p in load_builtin_patterns()}
+    p = patterns["set_default_policy_version"]
+    assert p.matches([make_perm("iam:SetDefaultPolicyVersion")]) is True
+    assert p.matches([make_perm("iam:CreatePolicyVersion")]) is False
+
+
+def test_pattern_passrole_ec2_works_with_existing_instance_profile():
+    patterns = {p.pattern_id: p for p in load_builtin_patterns()}
+    p = patterns["passrole_ec2"]
+    assert p.matches([make_perm("iam:PassRole"), make_perm("ec2:RunInstances")]) is True
+
+
+def test_pattern_sagemaker_variants_are_distinct():
+    patterns = {p.pattern_id: p for p in load_builtin_patterns()}
+    training = [make_perm("iam:PassRole"), make_perm("sagemaker:CreateTrainingJob")]
+    processing = [make_perm("iam:PassRole"), make_perm("sagemaker:CreateProcessingJob")]
+    assert patterns["passrole_sagemaker"].matches(training) is True
+    assert patterns["passrole_sagemaker"].matches(processing) is False
+    assert patterns["passrole_sagemaker_processing"].matches(processing) is True
+    notebook = [make_perm("iam:PassRole"), make_perm("sagemaker:CreateNotebookInstance"),
+                make_perm("sagemaker:CreatePresignedNotebookInstanceUrl")]
+    assert patterns["passrole_sagemaker_notebook"].matches(notebook) is True
+    assert patterns["passrole_sagemaker_notebook"].matches(notebook[:2]) is False
+
+
+def test_pattern_lambda_event_source_variant():
+    patterns = {p.pattern_id: p for p in load_builtin_patterns()}
+    perms = [make_perm("iam:PassRole"), make_perm("lambda:CreateFunction"),
+             make_perm("lambda:CreateEventSourceMapping")]
+    assert patterns["passrole_lambda_event_source"].matches(perms) is True
+    assert patterns["passrole_lambda"].matches(perms) is False   # no InvokeFunction
 
 
 def test_pattern_attach_policy_matches_with_wildcard():
