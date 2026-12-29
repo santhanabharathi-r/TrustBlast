@@ -5,8 +5,10 @@ Commands: analyze, patterns list, diff, watch
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,16 @@ from rich.text import Text
 
 from . import __version__
 from .analyzer import analyze, analyze_graph, scan_account
+from .export import (
+    EXIT_FINDINGS,
+    FORMATS,
+    SEVERITIES,
+    all_findings,
+    breaches_threshold,
+    filter_account_scan,
+    filter_finding_set,
+    write_outputs,
+)
 from .findings import FindingSet
 from .patterns import load_builtin_patterns
 from .snapshot import load_snapshot, save_snapshot as _save_snapshot
@@ -27,8 +39,21 @@ console = Console()
 
 @click.group()
 @click.version_option(version=__version__, prog_name="trustblast")
-def main() -> None:
+@click.option(
+    "--config", "config_path", type=click.Path(dir_okay=False), envvar="TRUSTBLAST_CONFIG",
+    help="YAML config file with option defaults (default: ./trustblast.yaml if present). "
+         "Command-line flags override it.",
+)
+@click.pass_context
+def main(ctx: click.Context, config_path: str | None) -> None:
     """AWS IAM blast radius analyzer — map escalation paths, detect privilege escalation."""
+    from .config import build_default_map, find_config, load_config
+
+    path = find_config(config_path)
+    if path is not None:
+        ctx.default_map = build_default_map(main, load_config(path), path)
+        if ctx.invoked_subcommand not in (None, "patterns"):
+            console.print(f"[dim]Using config: {path}[/dim]")
 
 
 # ---------------------------------------------------------------------------
@@ -42,8 +67,8 @@ def _resolve_arn(profile: str | None, region: str) -> str:
       arn:aws:sts::ACCT:assumed-role/ROLE/SESSION
       → arn:aws:iam::ACCT:role/ROLE
     """
-    import boto3
-    session = boto3.Session(profile_name=profile, region_name=region)
+    from .awsauth import make_session
+    session = make_session(profile, region)
     sts = session.client("sts")
     resp = sts.get_caller_identity()
     arn = resp["Arn"]
@@ -76,6 +101,197 @@ def _context_option(f):  # type: ignore[no-untyped-def]
              "KEY=<absent> for a key that is not present. Undecidable conditions otherwise "
              "lower finding confidence.",
     )(f)
+
+
+@contextlib.contextmanager
+def _progress_bar() -> Iterator[Callable[[int, int, str], None] | None]:
+    """
+    Progress bar on stderr while identities are collected. Yields a callback(done, total, name),
+    or None when stderr is not a terminal (CI logs, pipes) so output stays clean.
+    """
+    err = Console(stderr=True)
+    if not err.is_terminal:
+        yield None
+        return
+    from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeRemainingColumn
+
+    with Progress(
+        TextColumn("[cyan]Collecting identities[/cyan]"), BarColumn(), MofNCompleteColumn(),
+        TimeRemainingColumn(), TextColumn("{task.fields[name]}", style="dim"),
+        console=err, transient=True,
+    ) as progress:
+        task = progress.add_task("collect", total=None, name="")
+
+        def callback(done: int, total: int, name: str) -> None:
+            progress.update(task, total=total, completed=done, name=name[:40])
+
+        yield callback
+
+
+def _auth_options(f):  # type: ignore[no-untyped-def]
+    """Role-assumption options shared by analyze and scan-account."""
+    opts = [
+        click.option(
+            "--role", "role", default=None, metavar="ROLE_ARN",
+            help="Assume this IAM role (on top of --profile) for all AWS calls, e.g. a read-only "
+                 "audit role in the target account.",
+        ),
+        click.option("--external-id", default=None, help="External ID for --role."),
+        click.option(
+            "--role-session-name", default="trustblast", show_default=True,
+            help="Session name for --role (shows up in CloudTrail).",
+        ),
+        click.option(
+            "--session-duration", default=3600, show_default=True, type=click.IntRange(900, 43200),
+            help="Lifetime in seconds of the assumed-role session. Without MFA it renews itself.",
+        ),
+        click.option(
+            "--mfa-serial", default=None, metavar="ARN",
+            help="MFA device ARN required to assume --role; you are prompted for the code "
+                 "(or pass --mfa-code). Sessions with MFA cannot renew: finish within --session-duration.",
+        ),
+        click.option(
+            "--mfa-code", default=None, help="One-time MFA code (prompted, hidden, if omitted).",
+        ),
+    ]
+    for opt in reversed(opts):
+        f = opt(f)
+    return f
+
+
+def _apply_auth(kw: dict[str, Any]) -> None:
+    """Install --role/--mfa settings process-wide before any AWS call is made."""
+    from .awsauth import AuthConfig, set_auth
+
+    serial = kw.get("mfa_serial")
+    code = kw.get("mfa_code")
+    if serial and not code:
+        code = click.prompt("MFA code", hide_input=True)
+    cfg = AuthConfig(
+        role_arn=kw.get("role"),
+        external_id=kw.get("external_id"),
+        session_name=kw.get("role_session_name") or "trustblast",
+        duration=kw.get("session_duration") or 3600,
+        mfa_serial=serial,
+        mfa_code=code,
+    )
+    try:
+        set_auth(cfg)
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    if cfg.role_arn:
+        console.print(f"[dim]Assuming role {cfg.role_arn} (session {cfg.session_name})[/dim]")
+
+
+def _report_options(f):  # type: ignore[no-untyped-def]
+    """Shared output, filter and exit-code options for analyze and scan-account."""
+    opts = [
+        click.option(
+            "--output-formats", "-M", "output_formats", multiple=True,
+            type=click.Choice(FORMATS), metavar="FORMAT",
+            help=f"Also write results to files in this format; repeatable. One of: "
+                 f"{', '.join(FORMATS)}. sarif loads into GitHub code scanning.",
+        ),
+        click.option(
+            "--output-directory", default=".", show_default=True, type=click.Path(),
+            help="Directory for files written by --output-formats (created if missing).",
+        ),
+        click.option(
+            "--output-filename", default=None,
+            help="File name without extension for --output-formats "
+                 "(default: trustblast-ACCOUNT-TIMESTAMP).",
+        ),
+        click.option(
+            "--severity", "severities", multiple=True,
+            type=click.Choice(SEVERITIES, case_sensitive=False),
+            help="Only report findings of this severity (pattern severity); repeatable.",
+        ),
+        click.option(
+            "--pattern", "patterns", multiple=True, metavar="GLOB",
+            help="Only report findings from patterns matching this glob, e.g. 'passrole_*'; repeatable.",
+        ),
+        click.option(
+            "--exclude-pattern", "exclude_patterns", multiple=True, metavar="GLOB",
+            help="Drop findings from patterns matching this glob; repeatable.",
+        ),
+        click.option(
+            "--category", "categories", multiple=True,
+            help="Only report this pattern category (direct_iam, compute_passrole, "
+                 "credential_access, cross_service, defense_evasion); repeatable.",
+        ),
+        click.option(
+            "--suppressions-file", type=click.Path(dir_okay=False), default=None,
+            help="YAML suppression rules (identity/pattern globs with a required reason and optional "
+                 "expiry). Default: ./trustblast-suppressions.yaml if present. Meant to be committed "
+                 "and reviewed; unlike finding IDs, rules survive path changes.",
+        ),
+        click.option(
+            "--fail-on", type=click.Choice(SEVERITIES, case_sensitive=False), default=None,
+            help=f"Exit with code {EXIT_FINDINGS} if any reported finding is at or above this "
+                 "severity (for CI gates). Applied after the filters above.",
+        ),
+    ]
+    for opt in reversed(opts):
+        f = opt(f)
+    return f
+
+
+def _apply_suppression_rules(kw: dict[str, Any]) -> None:
+    """Point the suppression engine at --suppressions-file and fail loudly if it is invalid."""
+    from .suppressions import SuppressionRulesError, active_rules, set_rules_file
+
+    try:
+        set_rules_file(kw.get("suppressions_file"))
+        path, rules = active_rules()
+    except SuppressionRulesError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    if path is not None:
+        console.print(f"[dim]Suppression rules: {path} ({len(rules)} rule(s))[/dim]")
+
+
+_REPORT_KEYS = (
+    "output_formats", "output_directory", "output_filename", "severities", "patterns",
+    "exclude_patterns", "categories", "fail_on",
+)
+
+
+def _filters(kw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "severities": tuple(kw.get("severities", ())),
+        "patterns": tuple(kw.get("patterns", ())),
+        "exclude_patterns": tuple(kw.get("exclude_patterns", ())),
+        "categories": tuple(kw.get("categories", ())),
+    }
+
+
+def _apply_filters(result: Any, kw: dict[str, Any]) -> Any:
+    flt = _filters(kw)
+    if not any(flt.values()):
+        return result
+    if isinstance(result, FindingSet):
+        return filter_finding_set(result, **flt)
+    return filter_account_scan(result, **flt)
+
+
+def _finish(result: Any, kw: dict[str, Any]) -> None:
+    """Write --output-formats files, then exit with EXIT_FINDINGS if --fail-on is breached."""
+    if kw.get("output_formats"):
+        try:
+            paths = write_outputs(
+                result, kw["output_formats"], kw.get("output_directory") or ".",
+                kw.get("output_filename"),
+            )
+        except OSError as exc:
+            console.print(f"[bold red]Error writing output:[/] {exc}")
+            sys.exit(1)
+        for path in paths:
+            console.print(f"[green]Wrote {path}[/]")
+    fail_on = kw.get("fail_on")
+    if fail_on and breaches_threshold(all_findings(result), fail_on):
+        console.print(f"[bold red]Findings at or above {fail_on.upper()} found: exiting {EXIT_FINDINGS}.[/]")
+        sys.exit(EXIT_FINDINGS)
 
 
 def _apply_context(context_items: tuple[str, ...], replay: bool = False) -> None:
@@ -175,6 +391,8 @@ def _apply_context(context_items: tuple[str, ...], replay: bool = False) -> None
     help="Include suppressed findings in output.",
 )
 @_context_option
+@_auth_options
+@_report_options
 def analyze_cmd(
     arn: str | None,
     region: str,
@@ -192,9 +410,12 @@ def analyze_cmd(
     no_auto_scp: bool,
     show_suppressed: bool,
     context_items: tuple[str, ...],
+    **report_kw: Any,
 ) -> None:
     """Analyze an IAM role or user ARN for privilege escalation paths."""
     _apply_context(context_items, replay=bool(from_snapshot))
+    _apply_auth(report_kw)
+    _apply_suppression_rules(report_kw)
     # Parse regions
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
 
@@ -256,6 +477,8 @@ def analyze_cmd(
             console.print(f"[bold red]Error:[/] {exc}")
             sys.exit(1)
 
+    finding_set = _apply_filters(finding_set, report_kw)
+
     if output == "json":
         json_out = finding_set.model_dump_json(indent=2)
         if output_file:
@@ -268,6 +491,8 @@ def analyze_cmd(
         if output_file:
             Path(output_file).write_text(finding_set.model_dump_json(indent=2))
             console.print(f"[dim]JSON also written to {output_file}[/dim]")
+
+    _finish(finding_set, report_kw)
 
 
 def _render_permission_summary(meta: dict) -> None:
@@ -587,6 +812,11 @@ def patterns_list() -> None:
 @click.option("--max-hops", default=5, show_default=True)
 @click.option("--min-confidence", default=0.1, show_default=True)
 @click.option(
+    "--workers", default=6, show_default=True, type=click.IntRange(1, 32),
+    help="Identities collected in parallel. Results do not depend on this; lower it if AWS "
+         "throttles IAM, use 1 to run sequentially.",
+)
+@click.option(
     "--scp-file",
     type=click.Path(exists=True),
     default=None,
@@ -624,6 +854,8 @@ def patterns_list() -> None:
     help="Include suppressed findings in output.",
 )
 @_context_option
+@_auth_options
+@_report_options
 def scan_account_cmd(
     region: str,
     profile: str | None,
@@ -632,6 +864,7 @@ def scan_account_cmd(
     top_n: int,
     max_hops: int,
     min_confidence: float,
+    workers: int,
     scp_file: str | None,
     audit_file: str | None,
     save_snapshot: str | None,
@@ -640,24 +873,30 @@ def scan_account_cmd(
     no_auto_scp: bool,
     show_suppressed: bool,
     context_items: tuple[str, ...],
+    **report_kw: Any,
 ) -> None:
     """Analyze ALL IAM identities in the account. Builds full permission graph."""
     _apply_context(context_items)
+    _apply_auth(report_kw)
+    _apply_suppression_rules(report_kw)
     parsed_regions = [r.strip() for r in regions.split(",")] if regions else None
     try:
-        result = scan_account(
-            profile=profile,
-            region=region,
-            max_hops=max_hops,
-            min_confidence=min_confidence,
-            audit_file=audit_file,
-            scp_file=scp_file,
-            regions=parsed_regions,
-            resource_policies=resource_policies,
-            auto_collect_scps=not no_auto_scp,
-            show_suppressed=show_suppressed,
-            snapshot_file=save_snapshot,
-        )
+        with _progress_bar() as progress_cb:
+            result = scan_account(
+                profile=profile,
+                region=region,
+                max_hops=max_hops,
+                min_confidence=min_confidence,
+                audit_file=audit_file,
+                scp_file=scp_file,
+                regions=parsed_regions,
+                resource_policies=resource_policies,
+                auto_collect_scps=not no_auto_scp,
+                show_suppressed=show_suppressed,
+                snapshot_file=save_snapshot,
+                workers=workers,
+                progress_callback=progress_cb,
+            )
     except Exception as exc:
         console.print(f"[bold red]Error:[/] {exc}")
         sys.exit(1)
@@ -667,6 +906,8 @@ def scan_account_cmd(
             f"[dim]Snapshot saved to {save_snapshot}. Replay one identity offline with: "
             f"trustblast analyze ARN --from-snapshot {save_snapshot}[/dim]"
         )
+
+    result = _apply_filters(result, report_kw)
 
     if output == "json":
         import json as _json
@@ -682,6 +923,8 @@ def scan_account_cmd(
             import json as _json
             Path(output_file).write_text(_json.dumps(result.to_dict(), indent=2))
             console.print(f"[dim]JSON also written to {output_file}[/dim]")
+
+    _finish(result, report_kw)
 
 
 def _render_account_scan_terminal(result: "AccountScanResult", top_n: int = 10) -> None:
@@ -818,8 +1061,25 @@ def suppress_list() -> None:
     from .suppressions import SuppressionStore
     store = SuppressionStore()
     suppressions = store.list_all()
+    from .suppressions import SuppressionRulesError, active_rules
+
+    try:
+        rules_file, rules = active_rules()
+    except SuppressionRulesError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        sys.exit(2)
+    if rules:
+        rtable = Table(title=f"Suppression rules ({rules_file})", show_lines=True)
+        for col in ("Rule", "Identity", "Pattern", "Reason", "Owner", "Expires"):
+            rtable.add_column(col)
+        for r in rules:
+            tag = " [red](EXPIRED)[/red]" if r.is_expired() else ""
+            rtable.add_row(r.label, r.identity or "any", r.pattern or "any", r.reason,
+                           r.owner or "—", (str(r.expires) if r.expires else "permanent") + tag)
+        console.print(rtable)
     if not suppressions:
-        console.print("[dim]No active suppressions.[/dim]")
+        if not rules:
+            console.print("[dim]No active suppressions.[/dim]")
         console.print(f"[dim]Store: {store.path}[/dim]")
         return
     table = Table(title=f"Suppressions ({store.path})", show_lines=True)

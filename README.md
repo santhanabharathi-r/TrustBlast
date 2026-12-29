@@ -1,4 +1,4 @@
-# trustblast
+# TrustBlast
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
@@ -554,7 +554,7 @@ Development (tests, linting, type checking):
 
 ```bash
 pip install -e ".[dev]"
-pytest  # 383 tests, no live AWS required
+pytest  # 427 tests (1 skipped by default), no live AWS required
 ```
 
 ---
@@ -652,6 +652,101 @@ Analyze all IAM users and roles in the account.
 | `--show-suppressed` | false | Include suppressed findings in output |
 | `--context KEY=VALUE` | None | Assume an attacker/request context for condition evaluation (repeatable), e.g. `aws:SourceIp=203.0.113.5`. See [Condition Evaluation](#condition-evaluation) |
 
+### Reporting options (`analyze` and `scan-account`)
+
+| Option | Default | Description |
+|---|---|---|
+| `-M`, `--output-formats` | None | Also write results to files; repeatable. `json`, `sarif` (GitHub code scanning), `csv` |
+| `--output-directory` | `.` | Directory for those files (created if missing) |
+| `--output-filename` | `trustblast-ACCOUNT-TIMESTAMP` | File name without extension |
+| `--severity` | all | Only report findings of this pattern severity (`critical`, `high`, `medium`, `low`); repeatable |
+| `--pattern` | all | Only patterns matching a glob, e.g. `'passrole_*'`; repeatable |
+| `--exclude-pattern` | none | Drop patterns matching a glob; repeatable |
+| `--category` | all | Only this pattern category (`direct_iam`, `compute_passrole`, `credential_access`, `cross_service`, `defense_evasion`); repeatable |
+| `--fail-on` | off | Exit with code **3** if any reported finding is at or above this severity |
+
+Filters apply first, then output and the `--fail-on` check, so `--severity high --fail-on critical` never fails.
+Exit codes: `0` success, `1` the run failed, `2` bad usage, `3` a finding met `--fail-on`.
+
+Severity is a property of the escalation pattern (see [Escalation Patterns](#escalation-patterns)), not of the
+confidence score. Filtering does not recompute the blast radius score, which still reflects all findings.
+
+SARIF notes: IAM findings have no source file, so each result is located by a logical location (the identity ARN)
+and carries trustblast's deterministic `finding_id` as a `partialFingerprint`. GitHub's code-scanning UI is built
+around files, so findings appear in the alert list rather than inline in code.
+
+```bash
+# CI gate that also feeds GitHub code scanning
+trustblast scan-account --severity critical --severity high -M sarif --output-directory reports --fail-on critical
+```
+
+### Assuming a role (`analyze` and `scan-account`)
+
+Audit another account, or use a dedicated read-only role, without changing your shell profile:
+
+```bash
+trustblast scan-account --profile security --role arn:aws:iam::222222222222:role/TrustBlastAudit \
+  --external-id my-external-id --session-duration 7200
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--role ROLE_ARN` | None | Assume this role on top of `--profile` for every AWS call (IAM, Organizations, resource policies) |
+| `--external-id` | None | External ID required by the role's trust policy |
+| `--role-session-name` | `trustblast` | Session name recorded in CloudTrail |
+| `--session-duration` | 3600 | Session lifetime in seconds (900-43200, capped by the role's maximum) |
+| `--mfa-serial ARN` | None | MFA device required to assume the role. The code is prompted for (hidden) or passed with `--mfa-code` |
+
+Without MFA the session renews itself, so a long scan does not stop when the first session expires. With MFA a
+one-time code cannot be reused, so the scan has to finish within `--session-duration`.
+
+### Scan speed and progress (`scan-account`)
+
+Identities are collected in parallel: `--workers N` (default 6, `1` = sequential). The result does not depend on
+the number of workers. If AWS throttles IAM, lower it; the client already retries with adaptive back-off. On a
+terminal a progress bar with an estimate is shown on stderr; it is not drawn when output is piped.
+
+### Suppression rules
+
+`trustblast-suppressions.yaml` (or `--suppressions-file PATH`) holds rules meant to be committed and reviewed.
+A rule matches on identity and/or pattern globs and requires a reason:
+
+```yaml
+suppressions:
+  - id: sso-admin
+    identity: "AWSReservedSSO_AdministratorAccess_*"   # ARN or role/user name, glob
+    pattern: "passrole_*"                              # pattern id, glob (optional)
+    reason: "Break-glass role, access reviewed quarterly"
+    owner: secops
+    expires: 2027-03-31                                # YYYY-MM-DD (optional)
+```
+
+A rule needs at least one of `identity`, `pattern`, `finding_id` (otherwise it would hide everything); all
+matchers given must match. Expired rules stop applying and a warning is logged. An invalid file stops the run
+with exit code 2 rather than being ignored. `trustblast suppress list` shows the rules next to the per-finding
+suppressions created with `trustblast suppress add`.
+
+### Configuration file
+
+Defaults can live in `trustblast.yaml` (or `.trustblast.yaml`) in the current directory, in a file named by
+`--config PATH` (a global option, placed before the command), or in `$TRUSTBLAST_CONFIG`. Command-line flags
+override the file. Keys are option names written with `-` or `_`; an unknown key is an error, so a typo cannot
+silently turn off a setting.
+
+```yaml
+defaults:                 # applied to every command that has the option
+  profile: audit-readonly
+  min_confidence: 0.3
+  severity: [critical, high]
+  exclude_pattern: ["cloudtrail_*"]
+  fail_on: high
+  output_formats: [sarif]
+  output_directory: reports
+  context: ["aws:MultiFactorAuthPresent=false"]
+analyze:                  # per-command overrides
+  max_hops: 3
+```
+
 ### `trustblast diff BASELINE CURRENT`
 
 Compare two scan result JSON files. Works with both `analyze` (FindingSet) and `scan-account` (AccountScanResult) output. Both files must be the same scan type.
@@ -686,8 +781,8 @@ Continuously scan on a schedule and alert on new escalation paths. Saves each sc
 | Subcommand | Description |
 |---|---|
 | `show [--limit 20] [--account ID] [--arn ARN]` | Show scan history, optionally filtered by account or ARN |
-| `trend ARN [--days 30]` | Show blast radius trend for an ARN over time |
-| `compare [--weeks 4]` | Compare this week vs previous weeks for all scanned identities |
+| `trend [ARN] [--days 30] [--account ID]` | Show blast radius trend over time for an identity or account |
+| `compare [--weeks 4] [--arn ARN] [--account ID]` | Compare scan results week by week |
 
 ### `trustblast report generate SCAN_FILE`
 
@@ -1231,7 +1326,10 @@ trustblast/
         ├── snapshot.py         # save/load IdentityGraph for offline replay
         ├── audit.py            # structured API call log for compliance
         ├── scoring.py          # blast radius score computation
-        ├── suppressions.py     # suppression store: add/remove/expire
+        ├── suppressions.py     # per-finding suppression store + YAML suppression rules
+        ├── awsauth.py          # boto3 session factory: --profile plus optional --role/MFA
+        ├── config.py           # trustblast.yaml option defaults
+        ├── export.py           # severity/filters, SARIF, CSV, --fail-on threshold
         ├── diff.py             # finding diff engine for trustblast diff
         ├── watch.py            # continuous scan loop and alerting
         ├── history.py          # local SQLite history tracking
@@ -1637,7 +1735,7 @@ Best practices:
 # Install with dev dependencies
 pip install -e ".[dev]"
 
-# Run full test suite (383 tests, no live AWS required; the IAM-Vulnerable benchmark test is skipped by default)
+# Run full test suite (427 tests, no live AWS required; the IAM-Vulnerable benchmark test is skipped by default)
 pytest
 
 # Run with coverage report
@@ -1672,6 +1770,8 @@ python scripts/gen_pattern_docs.py
 | `test_benchmark_fixes.py` | 8 | Regressions for gaps found by the IAM-Vulnerable benchmark |
 | `test_benchmark_iam_vulnerable.py` | 1 | Full benchmark floors (skipped unless `IAM_VULNERABLE_DIR` is set) |
 | `test_benchmark_tfparse.py` | 3 | Benchmark HCL-subset parser |
+| `test_cli_batch2.py` | 20 | Role assumption, parallel scans (identical to sequential), YAML suppression rules |
+| `test_cli_reporting.py` | 17 | `--severity`/`--pattern` filters, `--fail-on` exit code, SARIF/CSV/JSON output, config file |
 | `test_collector.py` | 10 | boto3 boundary, pagination, permission boundaries, denied APIs |
 | `test_condition_evaluation.py` | 9 | `iam:PassedToService` elimination, wildcard compatibility |
 | `test_condition_integration.py` | 25 | Conditions applied to Allow, Deny, trust policies and SCPs end to end |
@@ -1683,6 +1783,7 @@ python scripts/gen_pattern_docs.py
 | `test_graph.py` | 18 | Graph construction, BFS, cycle detection, serialization |
 | `test_ground_truth.py` | 29 | IAM-Vulnerable-style scenarios and trust-policy unit tests (synthetic fixtures) |
 | `test_history.py` | 9 | SQLite history: store/retrieve, trend, compare |
+| `test_live_scan_fixes.py` | 6 | Regressions for bugs found by scanning a real account (pathed ARNs, severity, evidence) |
 | `test_negative_cases.py` | 8 | Zero-finding roles: read-only access, incomplete patterns, boundary blocks |
 | `test_not_action.py` | 22 | `NotAction`/`NotResource` in Allow, Deny and SCPs |
 | `test_pathfinder.py` | 13 | Direct admin, single/multi-hop, cycle prevention, confidence pruning |
@@ -1696,7 +1797,7 @@ python scripts/gen_pattern_docs.py
 | `test_suppressions.py` | 8 | Add/remove/expire suppressions, filtering |
 | `test_user_credentials.py` | 9 | User identity panel: access keys, MFA, console access |
 | `test_watch.py` | 5 | Interval parsing |
-| **Total** | **384** | |
+| **Total** | **427** | |
 
 ---
 

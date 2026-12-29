@@ -2,6 +2,18 @@
 
 ## Unreleased
 ### Added
+- **Role assumption** on `analyze` and `scan-account`: `--role`, `--external-id`, `--role-session-name`,
+  `--session-duration`, `--mfa-serial`/`--mfa-code`. All collectors share one session factory (`awsauth.py`);
+  sessions without MFA renew automatically.
+- **Parallel account scans**: `scan-account --workers N` (default 6) with adaptive retries and a progress bar.
+  Graph order is normalised after collection so results are identical for any worker count.
+- **Suppression rules file** (`trustblast-suppressions.yaml`, `--suppressions-file`): identity/pattern globs with
+  a required reason, owner and expiry; invalid files fail the run.
+- **CLI reporting** on `analyze` and `scan-account`: `-M/--output-formats` (`json`, `sarif`, `csv`) with
+  `--output-directory` and `--output-filename`; filters `--severity`, `--pattern`, `--exclude-pattern`,
+  `--category`; `--fail-on SEVERITY` exits with code 3 for CI gates.
+- **Config file** (`trustblast.yaml`, `--config`, `$TRUSTBLAST_CONFIG`) supplying option defaults; unknown keys are
+  an error.
 - **IAM-Vulnerable benchmark** (`benchmarks/iam_vulnerable`, report in `docs/benchmarks/iam-vulnerable.md`): offline
   moto-based harness, self-labelled. Baseline 71.2% recall -> 100% after fixes (development-set result; see caveats).
 - Six patterns: `set_default_policy_version`, `passrole_lambda_event_source`, `glue_update_dev_endpoint`,

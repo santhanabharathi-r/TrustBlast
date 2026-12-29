@@ -1,0 +1,268 @@
+"""
+Output helpers shared by the CLI: finding severity, filtering, SARIF and CSV export, and
+severity-based exit codes.
+
+A Finding carries a confidence level but not a severity; severity is a property of the escalation
+pattern that produced it, so it is looked up from the pattern library here.
+"""
+
+from __future__ import annotations
+
+import csv
+import fnmatch
+import io
+import json
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .findings import Finding, FindingSet
+
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+SEVERITY_RANK = {s: i for i, s in enumerate(reversed(SEVERITIES), start=1)}  # LOW=1 ... CRITICAL=4
+
+#: Exit code when --fail-on is set and a finding at or above the threshold exists
+#: (distinct from 1, which means the run itself failed). Same convention as Prowler.
+EXIT_FINDINGS = 3
+
+# Pseudo-patterns produced by the engine itself rather than patterns/builtin.yaml.
+_PSEUDO_SEVERITY = {"direct_admin": "CRITICAL", "cross_account_assume_role": "LOW"}
+_DEFAULT_SEVERITY = "MEDIUM"
+
+FORMATS = ("json", "sarif", "csv")
+
+
+@lru_cache(maxsize=1)
+def _pattern_meta() -> dict[str, tuple[str, str, str]]:
+    """pattern_id -> (severity, category, name) from the built-in library."""
+    from .patterns import load_builtin_patterns
+
+    return {p.pattern_id: (p.severity, p.category, p.name) for p in load_builtin_patterns()}
+
+
+_custom: dict[str, tuple[str, str, str]] = {}
+
+
+def register_patterns(patterns: Iterable[Any]) -> None:
+    """Make additional (custom) patterns known to severity/category lookups."""
+    for p in patterns:
+        _custom[p.pattern_id] = (p.severity, p.category, p.name)
+
+
+def _lookup(pattern_id: str) -> tuple[str, str, str] | None:
+    return _custom.get(pattern_id) or _pattern_meta().get(pattern_id)
+
+
+def severity_of(finding: Finding) -> str:
+    meta = _lookup(finding.pattern_id)
+    if meta:
+        return meta[0].upper()
+    return _PSEUDO_SEVERITY.get(finding.pattern_id, _DEFAULT_SEVERITY)
+
+
+def category_of(finding: Finding) -> str:
+    meta = _lookup(finding.pattern_id)
+    if meta:
+        return meta[1]
+    return "direct_admin" if finding.pattern_id == "direct_admin" else "other"
+
+
+# ---------------------------------------------------------------------------
+# Filtering
+# ---------------------------------------------------------------------------
+
+def _glob_any(value: str, patterns: Sequence[str]) -> bool:
+    return any(fnmatch.fnmatchcase(value, p) for p in patterns)
+
+
+def finding_matches(
+    finding: Finding,
+    severities: Sequence[str] = (),
+    patterns: Sequence[str] = (),
+    exclude_patterns: Sequence[str] = (),
+    categories: Sequence[str] = (),
+) -> bool:
+    """True if the finding passes every filter. Empty filters match everything."""
+    if severities and severity_of(finding) not in {s.upper() for s in severities}:
+        return False
+    if patterns and not _glob_any(finding.pattern_id, patterns):
+        return False
+    if exclude_patterns and _glob_any(finding.pattern_id, exclude_patterns):
+        return False
+    return not (categories and category_of(finding) not in categories)
+
+
+def filter_finding_set(fs: FindingSet, **filters: Any) -> FindingSet:
+    kept = [f for f in fs.findings if finding_matches(f, **filters)]
+    if len(kept) == len(fs.findings):
+        return fs
+    return fs.model_copy(update={"findings": kept, "total_findings": len(kept)})
+
+
+def filter_account_scan(result: Any, **filters: Any) -> Any:
+    """Filter an AccountScanResult in place-style (returns a new object) and recount."""
+    from dataclasses import replace
+
+    new_results = []
+    for r in result.results:
+        kept = [f for f in r.findings if finding_matches(f, **filters)]
+        if not kept:
+            continue
+        new_results.append(replace(
+            r, findings=kept, finding_count=len(kept),
+            highest_confidence=max(f.confidence.score for f in kept),
+        ))
+    return replace(result, results=new_results, identities_with_findings=len(new_results))
+
+
+def all_findings(result: Any) -> list[Finding]:
+    """Flat finding list from a FindingSet or an AccountScanResult."""
+    if isinstance(result, FindingSet):
+        return list(result.findings)
+    return [f for r in result.results for f in r.findings]
+
+
+# ---------------------------------------------------------------------------
+# Exit code
+# ---------------------------------------------------------------------------
+
+def breaches_threshold(findings: Iterable[Finding], fail_on: str | None) -> bool:
+    """True if any finding is at or above the `fail_on` severity."""
+    if not fail_on:
+        return False
+    floor = SEVERITY_RANK[fail_on.upper()]
+    return any(SEVERITY_RANK.get(severity_of(f), 0) >= floor for f in findings)
+
+
+# ---------------------------------------------------------------------------
+# SARIF 2.1.0
+# ---------------------------------------------------------------------------
+
+_SARIF_LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning", "LOW": "note"}
+_SARIF_SCORE = {"CRITICAL": "9.5", "HIGH": "8.0", "MEDIUM": "5.5", "LOW": "3.0"}
+
+
+def _identity_name(arn: str) -> str:
+    return arn.rsplit("/", 1)[-1] if "/" in arn else arn
+
+
+def to_sarif(findings: Sequence[Finding]) -> dict[str, Any]:
+    """
+    SARIF 2.1.0 log. IAM findings have no source file, so each result is located by a logical
+    location (the identity ARN). `partialFingerprints` carries trustblast's deterministic
+    finding_id so code-scanning tools can track the same finding across runs.
+    """
+    rules: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for f in findings:
+        sev = severity_of(f)
+        meta = _lookup(f.pattern_id)
+        if f.pattern_id not in rules:
+            rules[f.pattern_id] = {
+                "id": f.pattern_id,
+                "name": meta[2] if meta else f.pattern_id,
+                "shortDescription": {"text": meta[2] if meta else f.pattern_id},
+                "defaultConfiguration": {"level": _SARIF_LEVEL[sev]},
+                "properties": {
+                    "category": category_of(f),
+                    "security-severity": _SARIF_SCORE[sev],
+                    "tags": ["security", "iam", "privilege-escalation"],
+                },
+            }
+        steps = " -> ".join(
+            f"{s.action} ({_identity_name(s.target_arn)})" for s in f.attack_path
+        )
+        results.append({
+            "ruleId": f.pattern_id,
+            "level": _SARIF_LEVEL[sev],
+            "message": {"text": f"{f.title}. Path: {steps}"},
+            "locations": [{
+                "logicalLocations": [{
+                    "name": _identity_name(f.analyzed_arn),
+                    "fullyQualifiedName": f.analyzed_arn,
+                    "kind": "member",
+                }],
+            }],
+            "partialFingerprints": {"trustBlastFindingId/v1": f.finding_id},
+            "properties": {
+                "severity": sev,
+                "confidence": f.confidence.level.value,
+                "confidenceScore": round(f.confidence.score, 3),
+                "pathLength": f.path_length,
+                "accountId": f.account_id,
+            },
+        })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "trustblast",
+                "version": __version__,
+                "informationUri": "https://github.com/santhanabharathi-r/trustblast",
+                "rules": list(rules.values()),
+            }},
+            "results": results,
+        }],
+    }
+
+
+# ---------------------------------------------------------------------------
+# CSV
+# ---------------------------------------------------------------------------
+
+CSV_COLUMNS = (
+    "account_id", "identity_arn", "pattern_id", "severity", "category", "confidence_level",
+    "confidence_score", "path_length", "path", "finding_id", "detected_at", "title",
+)
+
+
+def to_csv(findings: Sequence[Finding]) -> str:
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(CSV_COLUMNS)
+    for f in findings:
+        w.writerow([
+            f.account_id, f.analyzed_arn, f.pattern_id, severity_of(f), category_of(f),
+            f.confidence.level.value, f"{f.confidence.score:.3f}", f.path_length,
+            " > ".join(s.action for s in f.attack_path), f.finding_id, f.detected_at, f.title,
+        ])
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Writer
+# ---------------------------------------------------------------------------
+
+def write_outputs(
+    result: Any,
+    formats: Sequence[str],
+    directory: str | Path = ".",
+    filename: str | None = None,
+) -> list[Path]:
+    """Write `result` in each requested format and return the paths written."""
+    unknown = [f for f in formats if f not in FORMATS]
+    if unknown:
+        raise ValueError(f"unknown output format(s): {', '.join(unknown)}")
+    out_dir = Path(directory)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    account = getattr(result, "account_id", "") or "account"
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stem = filename or f"trustblast-{account}-{stamp}"
+    findings = all_findings(result)
+    written: list[Path] = []
+    for fmt in dict.fromkeys(formats):           # de-duplicate, keep order
+        path = out_dir / f"{stem}.{'sarif' if fmt == 'sarif' else fmt}"
+        if fmt == "json":
+            body = (result.model_dump_json(indent=2) if isinstance(result, FindingSet)
+                    else json.dumps(result.to_dict(), indent=2))
+        elif fmt == "sarif":
+            body = json.dumps(to_sarif(findings), indent=2)
+        else:
+            body = to_csv(findings)
+        path.write_text(body)
+        written.append(path)
+    return written

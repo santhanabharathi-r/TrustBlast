@@ -13,6 +13,7 @@ import logging
 from typing import Any, Optional
 
 import boto3
+from .awsauth import make_session
 from botocore.exceptions import ClientError
 
 from .domain import Permission
@@ -31,7 +32,7 @@ def collect_resource_policy_grants(
 
     target_principal_arns: if provided, only collect grants to these principals.
     """
-    session = boto3.Session(profile_name=profile, region_name=region)
+    session = make_session(profile, region)
     result: dict[str, list[Permission]] = {}
 
     _collect_lambda_resource_policies(session, region, target_principal_arns, result)

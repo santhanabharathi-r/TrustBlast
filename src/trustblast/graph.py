@@ -6,6 +6,8 @@ No networkx dependency — pure Python adjacency lists.
 
 from __future__ import annotations
 
+import threading
+
 import json
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -225,6 +227,8 @@ class IdentityGraph:
         self._nodes: dict[str, IdentityNode] = {}
         self._adj:   dict[str, list[PermissionEdge]] = {}   # source → edges
         self._radj:  dict[str, list[PermissionEdge]] = {}   # target → edges
+        # Account scans collect identities from several threads; guard structural writes.
+        self._lock = threading.RLock()
 
         # Create the synthetic ADMIN_TERMINAL node (D3)
         admin = IdentityNode(
@@ -253,9 +257,33 @@ class IdentityGraph:
     # ------------------------------------------------------------------
 
     def add_node(self, node: IdentityNode) -> None:
-        self._add_node_internal(node)
+        with self._lock:
+            self._add_node_internal(node)
+
+    def normalize_order(self, preferred: Optional[list[str]] = None) -> None:
+        """
+        Make iteration order independent of collection order (threads finish in any order):
+        ADMIN_TERMINAL first, then `preferred` node ids in the given order, then the rest sorted;
+        adjacency lists sorted by edge_id. Does not change graph content.
+        """
+        with self._lock:
+            ordered: list[str] = [ADMIN_TERMINAL_ID] if ADMIN_TERMINAL_ID in self._nodes else []
+            seen = set(ordered)
+            for nid in preferred or []:
+                if nid in self._nodes and nid not in seen:
+                    ordered.append(nid)
+                    seen.add(nid)
+            ordered += sorted(n for n in self._nodes if n not in seen)
+            self._nodes = {n: self._nodes[n] for n in ordered}
+            for table in (self._adj, self._radj):
+                for key in table:
+                    table[key].sort(key=lambda e: e.edge_id)
 
     def add_edge(self, edge: PermissionEdge) -> None:
+        with self._lock:
+            self._add_edge_unlocked(edge)
+
+    def _add_edge_unlocked(self, edge: PermissionEdge) -> None:
         src = edge.source_node_id
         dst = edge.target_node_id
         if src not in self._adj:

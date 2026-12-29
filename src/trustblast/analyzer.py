@@ -10,7 +10,7 @@ import logging
 import uuid
 from dataclasses import dataclass, field as dc_field
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import uuid as _uuid_module
 
@@ -1174,6 +1174,8 @@ def scan_account(
     auto_collect_scps: bool = True,
     show_suppressed: bool = False,
     snapshot_file: Optional[str] = None,
+    workers: int = 6,
+    progress_callback: Optional[Any] = None,
 ) -> "AccountScanResult":
     """
     Analyze ALL identities in the account for escalation paths.
@@ -1195,7 +1197,8 @@ def scan_account(
         scp_evaluator = SCPEvaluator.from_file(scp_file)
 
     graph, denied_apis = collect_account(profile=profile, region=region, audit=audit,
-                                          resource_policies=resource_policies)
+                                          resource_policies=resource_policies,
+                                          workers=workers, progress_callback=progress_callback)
 
     # Determine account_id from graph nodes
     account_id = ""

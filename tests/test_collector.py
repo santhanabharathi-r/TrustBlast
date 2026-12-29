@@ -159,11 +159,11 @@ def test_extract_permissions_admin_wildcard():
 # collect() integration tests with mocks
 # ---------------------------------------------------------------------------
 
-@patch("trustblast.collector.boto3")
-def test_collect_role_admin(mock_boto3):
+@patch("trustblast.collector.make_session")
+def test_collect_role_admin(mock_make_session):
     """A role with AdministratorAccess should result in a node with is_admin=True."""
     mock_session = MagicMock()
-    mock_boto3.Session.return_value = mock_session
+    mock_make_session.return_value = mock_session
 
     mock_iam = MagicMock()
     mock_session.client.return_value = mock_iam
@@ -206,11 +206,11 @@ def test_collect_role_admin(mock_boto3):
     assert any(e.target_node_id == ADMIN_TERMINAL_ID for e in edges)
 
 
-@patch("trustblast.collector.boto3")
-def test_collect_role_limited(mock_boto3):
+@patch("trustblast.collector.make_session")
+def test_collect_role_limited(mock_make_session):
     """A role with only S3 permissions should not be admin."""
     mock_session = MagicMock()
-    mock_boto3.Session.return_value = mock_session
+    mock_make_session.return_value = mock_session
     mock_iam = MagicMock()
     mock_session.client.return_value = mock_iam
 
@@ -238,13 +238,13 @@ def test_collect_role_limited(mock_boto3):
     assert node.is_admin is False
 
 
-@patch("trustblast.collector.boto3")
-def test_collect_handles_client_error(mock_boto3):
+@patch("trustblast.collector.make_session")
+def test_collect_handles_client_error(mock_make_session):
     """ClientErrors should be caught and logged, not crash."""
     from botocore.exceptions import ClientError
 
     mock_session = MagicMock()
-    mock_boto3.Session.return_value = mock_session
+    mock_make_session.return_value = mock_session
     mock_iam = MagicMock()
     mock_session.client.return_value = mock_iam
 

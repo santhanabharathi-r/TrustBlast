@@ -11,7 +11,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import boto3
+from botocore.config import Config
+from .awsauth import make_session
 from botocore.exceptions import ClientError
 
 from .audit import AuditTrail
@@ -256,7 +261,7 @@ def collect(
     _access_denied_apis = []  # reset per call
     _current_audit = audit    # set module-level audit trail
 
-    session = boto3.Session(profile_name=profile, region_name=region)
+    session = make_session(profile, region)
     iam = session.client("iam")
 
     graph = IdentityGraph()
@@ -1738,20 +1743,27 @@ def collect_account(
     audit: Optional[AuditTrail] = None,
     progress_callback: Optional[Any] = None,
     resource_policies: bool = False,
+    workers: int = 6,
 ) -> tuple["IdentityGraph", list[str]]:
     """
     Collect ALL IAM roles and users in the account into a single IdentityGraph.
     This is the account-wide analysis mode.
 
-    progress_callback: optional callable(current: int, total: int, name: str)
+    progress_callback: optional callable(done: int, total: int, name: str), called as each
+        identity finishes (from worker threads when workers > 1).
+    workers: identities collected concurrently (1 = sequential). The result does not depend on
+        the number of workers: graph order is normalised afterwards.
     Returns (IdentityGraph, denied_apis)
     """
     global _access_denied_apis, _current_audit
     _access_denied_apis = []
     _current_audit = audit
 
-    session = boto3.Session(profile_name=profile, region_name=region)
-    iam = session.client("iam")
+    session = make_session(profile, region)
+    # Adaptive retries absorb IAM throttling when several identities are fetched at once.
+    iam = session.client(
+        "iam", config=Config(retries={"mode": "adaptive", "max_attempts": 10})
+    )
     sts = session.client("sts")
 
     # Get account ID
@@ -1773,20 +1785,34 @@ def collect_account(
         len(all_roles), len(all_users), total,
     )
 
-    for idx, role_data in enumerate(all_roles):
-        role_arn = role_data["Arn"]
-        role_name = role_data["RoleName"]
-        if progress_callback:
-            progress_callback(idx, total, role_name)
-        if role_arn not in collected_arns:
-            _collect_role(iam, role_arn, role_name, account_id, graph, collected_arns)
+    tasks: list[tuple[str, str, str]] = (
+        [("role", r["Arn"], r["RoleName"]) for r in all_roles]
+        + [("user", u["Arn"], u["UserName"]) for u in all_users]
+    )
+    done = 0
+    done_lock = threading.Lock()
 
-    for idx, user_data in enumerate(all_users):
-        user_arn = user_data["Arn"]
-        user_name = user_data["UserName"]
+    def _collect_one(task: tuple[str, str, str]) -> None:
+        nonlocal done
+        kind, arn, name = task
+        if kind == "role":
+            if arn not in collected_arns:
+                _collect_role(iam, arn, name, account_id, graph, collected_arns)
+        else:
+            _collect_user(iam, arn, name, account_id, graph)
         if progress_callback:
-            progress_callback(len(all_roles) + idx, total, user_name)
-        _collect_user(iam, user_arn, user_name, account_id, graph)
+            with done_lock:
+                done += 1
+                progress_callback(done, total, name)
+
+    if workers <= 1 or total <= 1:
+        for task in tasks:
+            _collect_one(task)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="trustblast") as pool:
+            for fut in [pool.submit(_collect_one, t) for t in tasks]:
+                fut.result()          # re-raise the first worker error, if any
+    graph.normalize_order([arn for _, arn, _ in tasks])
 
     # Build AssumeRole edges across all collected nodes
     from .patterns import load_builtin_patterns

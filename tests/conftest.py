@@ -7,6 +7,24 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _never_use_real_aws_credentials(monkeypatch, tmp_path):
+    """
+    Tests must never reach a real AWS account with the developer's own credentials.
+    Point every credential source at nothing and use dummy keys; moto-based tests mock the
+    endpoints, and tests that patch the session factory never create a real client.
+    """
+    for var in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_ROLE_ARN",
+                "AWS_WEB_IDENTITY_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+
 # --- Fixtures for unit tests (no AWS calls) ---
 
 @pytest.fixture

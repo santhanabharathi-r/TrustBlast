@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import boto3
+from .awsauth import make_session
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ def collect_admin_execution_resources(
     If None, collects all resources with ANY execution role and caller
     determines admin status from the graph.
     """
-    session = boto3.Session(profile_name=profile)
+    session = make_session(profile)
 
     if regions is None:
         try:

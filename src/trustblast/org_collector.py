@@ -11,6 +11,7 @@ import json
 import logging
 from typing import Any, Optional
 import boto3
+from .awsauth import make_session
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def collect_scps_for_account(
     - Caller lacks organizations:* permissions
     - DescribeOrganization is denied (member account without delegated admin)
     """
-    session = boto3.Session(profile_name=profile, region_name=region)
+    session = make_session(profile, region)
     # Organizations API is global, use us-east-1
     org = session.client("organizations", region_name="us-east-1")
 
